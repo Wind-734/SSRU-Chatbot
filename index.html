@@ -143,7 +143,7 @@
       <a href="user.html" class="flex items-center gap-3 overflow-hidden hover:opacity-85 transition-opacity"
         title="ดูโปรไฟล์" data-i18n-title="view_profile">
         <div id="sidebar-user-avatar"
-          class="w-9 h-9 rounded-full bg-primary-pink text-white flex items-center justify-center font-semibold text-[15px] flex-shrink-0">
+          class="w-9 h-9 rounded-full bg-primary-pink text-white flex items-center justify-center font-semibold text-[15px] flex-shrink-0 overflow-hidden">
           R
         </div>
         <div class="flex flex-col overflow-hidden">
@@ -193,6 +193,13 @@
         </div>
       </div>
       <div class="flex items-center gap-2 md:gap-3">
+        <!-- AI Model / Ollama Selector Button -->
+        <button type="button" id="btn-ai-model" title="เลือกโมเดล AI / Ollama" aria-expanded="false"
+          class="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-pink-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 hover:text-primary-pink dark:text-slate-200 transition-all cursor-pointer shadow-sm max-w-[160px]">
+          <i class="fa-solid fa-microchip text-primary-pink text-xs flex-shrink-0"></i>
+          <span id="ai-model-indicator" class="truncate">SSRU Auto</span>
+          <i class="fa-solid fa-chevron-down text-[10px] opacity-60 flex-shrink-0"></i>
+        </button>
         <!-- Language Switcher Button -->
         <button
           class="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-pink-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 hover:text-primary-pink dark:text-slate-200 transition-all cursor-pointer shadow-sm"
@@ -206,6 +213,14 @@
             class="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.2)] animate-pulse"></span>
           <span data-i18n="status_online">ออนไลน์</span>
         </div>
+        <!-- Registration Notification Bell Button -->
+        <button type="button"
+          class="relative text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 dark:text-slate-300 text-[15px] cursor-pointer p-2 rounded-full transition-colors flex items-center justify-center"
+          id="btn-notif-bell" title="แจ้งเตือนลงทะเบียนเรียน" data-i18n-title="notif_bell_title" aria-expanded="false">
+          <i class="fa-solid fa-bell"></i>
+          <span id="notif-badge"
+            class="hidden absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-primary-pink text-white text-[10px] font-bold items-center justify-center shadow-sm">0</span>
+        </button>
         <button
           class="text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 dark:text-slate-300 text-[15px] cursor-pointer p-2 rounded-full transition-colors flex items-center justify-center"
           id="btn-clear-chat" title="ล้างการสนทนา" data-i18n-title="btn_clear_chat">
@@ -218,6 +233,169 @@
         </a>
       </div>
     </header>
+
+    <!-- AI Model & Ollama Picker Panel -->
+    <div id="ai-model-panel"
+      class="hidden absolute top-[70px] right-4 sm:right-20 w-[calc(100%-2rem)] sm:w-[340px] max-h-[75vh] bg-white border border-slate-200 rounded-2xl shadow-2xl z-[120] flex-col overflow-hidden animate-fade-in">
+      <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <i class="fa-solid fa-microchip text-primary-pink"></i>
+          <h2 id="ai-panel-title" class="text-sm font-semibold text-slate-800 dark:text-white">
+            เลือกตัวช่วยตอบ (AI / Ollama)
+          </h2>
+        </div>
+        <span id="ollama-status-pill"
+          class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+          กำลังตรวจ...
+        </span>
+      </div>
+
+      <div class="p-3 space-y-3 overflow-y-auto custom-scrollbar">
+        <!-- Built-in Auto Mode -->
+        <button type="button" id="btn-select-auto-ai"
+          class="w-full text-left p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-primary-pink transition-all cursor-pointer flex items-center justify-between gap-2">
+          <div>
+            <div id="auto-ai-title" class="text-xs font-semibold text-slate-800 dark:text-white">
+              SSRU Auto (RAG + Gemini)
+            </div>
+            <div id="auto-ai-desc" class="text-[11px] text-slate-500 dark:text-slate-400">
+              ค้นหาข้อมูลทะเบียน SSRU สดและคำนวณอัตโนมัติ
+            </div>
+          </div>
+          <i id="auto-ai-check" class="fa-solid fa-circle-check text-primary-pink text-sm"></i>
+        </button>
+
+        <!-- Ollama Section -->
+        <div class="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-700">
+          <div class="flex items-center justify-between">
+            <span id="ollama-section-label" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              โมเดล Ollama ในเครื่อง
+            </span>
+            <button type="button" id="btn-refresh-ollama"
+              class="text-[11px] text-primary-pink hover:underline font-medium cursor-pointer flex items-center gap-1">
+              <i class="fa-solid fa-arrows-rotate"></i>
+              <span>รีเฟรช</span>
+            </button>
+          </div>
+
+          <div id="ollama-model-list" class="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar">
+          </div>
+
+          <form id="custom-ollama-form" class="flex gap-1.5 pt-1">
+            <input type="text" id="custom-ollama-input" placeholder="ระบุชื่อโมเดล เช่น qwen2.5:7b"
+              class="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-white outline-none focus:border-primary-pink" />
+            <button type="submit" id="btn-use-custom-ollama"
+              class="px-3 py-1.5 rounded-lg bg-slate-800 dark:bg-primary-pink text-white text-xs font-medium hover:opacity-90 cursor-pointer flex-shrink-0">
+              ใช้
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Registration Open Alert Banner -->
+    <div id="reg-alert-banner"
+      class="hidden mx-4 mt-3 px-4 py-3 rounded-xl bg-gradient-to-r from-pink-50 to-emerald-50 border border-pink-200 flex-wrap items-center justify-between gap-3 shadow-sm animate-fade-in">
+      <div class="flex items-center gap-3 min-w-0">
+        <div
+          class="w-9 h-9 rounded-full bg-primary-pink text-white flex items-center justify-center flex-shrink-0 shadow-sm">
+          <i class="fa-solid fa-bullhorn text-sm"></i>
+        </div>
+        <div class="min-w-0">
+          <div id="reg-banner-title" class="text-sm font-semibold text-slate-800 dark:text-white truncate">
+            เปิดระบบลงทะเบียนเรียนแล้ว!
+          </div>
+          <div id="reg-banner-desc" class="text-xs text-slate-600 dark:text-slate-300 truncate">
+            ตรวจสอบรายวิชาและลงทะเบียนได้ที่ reg.ssru.ac.th
+          </div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 flex-shrink-0">
+        <button type="button" id="btn-banner-ask"
+          class="px-3 py-1.5 rounded-lg bg-primary-pink hover:bg-primary-hover text-white text-xs font-medium transition-colors cursor-pointer"
+          data-i18n="notif_ask_bot">
+          ถามแชทบอท
+        </button>
+        <a href="https://reg.ssru.ac.th" target="_blank" rel="noopener noreferrer"
+          class="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-primary-pink text-xs font-medium transition-colors"
+          data-i18n="notif_open_reg_site">
+          ไปที่ reg.ssru.ac.th
+        </a>
+        <button type="button" id="btn-close-reg-banner"
+          class="w-6 h-6 inline-flex items-center justify-center rounded-md opacity-65 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer transition-all"
+          aria-label="Close">
+          <img src="public/images/close-icon.png" alt="Close" class="w-2.5 h-2.5 object-contain dark:invert">
+        </button>
+      </div>
+    </div>
+
+    <!-- Registration Notification Panel -->
+    <div id="notif-panel"
+      class="hidden absolute top-[70px] right-4 sm:right-6 w-[calc(100%-2rem)] sm:w-[390px] max-h-[75vh] bg-white border border-slate-200 rounded-2xl shadow-2xl z-[120] flex-col overflow-hidden animate-fade-in">
+      <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <i class="fa-solid fa-bell text-primary-pink"></i>
+          <h2 class="text-sm font-semibold text-slate-800 dark:text-white" data-i18n="notif_panel_title">
+            แจ้งเตือนลงทะเบียนเรียน
+          </h2>
+        </div>
+        <button type="button" id="notif-status-pill"
+          class="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-pointer">
+          เปิดแจ้งเตือน
+        </button>
+      </div>
+
+      <!-- Quick Action Toolbar -->
+      <div
+        class="px-3 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center gap-1.5">
+        <button type="button" id="btn-test-reg-notif"
+          class="px-2.5 py-1.5 rounded-lg bg-primary-pink hover:bg-primary-hover text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer">
+          <i class="fa-solid fa-flask"></i>
+          <span data-i18n="notif_test_btn">ทดสอบแจ้งเปิดลงทะเบียน</span>
+        </button>
+        <button type="button" id="btn-refresh-notifs"
+          class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-primary-pink text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer">
+          <i class="fa-solid fa-arrows-rotate"></i>
+          <span data-i18n="notif_refresh_btn">อัปเดตประกาศ</span>
+        </button>
+        <button type="button" id="btn-enable-browser-notif"
+          class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-primary-pink text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer">
+          <i class="fa-regular fa-window-restore"></i>
+          <span data-i18n="notif_browser_btn">แจ้งเตือนบนเบราว์เซอร์</span>
+        </button>
+        <button type="button" id="btn-mark-all-read"
+          class="ml-auto text-[11px] text-primary-pink hover:underline font-medium cursor-pointer"
+          data-i18n="notif_mark_read">
+          อ่านทั้งหมด
+        </button>
+      </div>
+
+      <!-- Custom Registration Reminder Form -->
+      <form id="custom-reminder-form"
+        class="px-3 py-2.5 border-b border-slate-200 dark:border-slate-700 flex flex-col gap-2">
+        <label for="reminder-title-input" class="text-[11px] font-medium text-slate-500 dark:text-slate-400"
+          data-i18n="notif_reminder_label">
+          ตั้งเตือนกำหนดการลงทะเบียนเอง
+        </label>
+        <div class="flex gap-1.5">
+          <input type="text" id="reminder-title-input"
+            class="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-white outline-none focus:border-primary-pink"
+            placeholder="เช่น เปิดลงทะเบียนเทอม 2" data-i18n-placeholder="notif_reminder_placeholder" required />
+          <input type="datetime-local" id="reminder-time-input"
+            class="px-2 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-white outline-none focus:border-primary-pink"
+            required />
+          <button type="submit" id="btn-add-reminder"
+            class="px-2.5 py-1.5 rounded-lg bg-slate-800 dark:bg-primary-pink text-white text-xs font-medium hover:opacity-90 cursor-pointer flex-shrink-0"
+            data-i18n="notif_add_btn">
+            ตั้งเตือน
+          </button>
+        </div>
+      </form>
+
+      <!-- Notification Items List -->
+      <div id="notif-list" class="flex-1 overflow-y-auto p-3 flex flex-col gap-2 custom-scrollbar">
+      </div>
+    </div>
 
     <!-- Chat Messages Scrollable Area -->
     <div class="flex-1 overflow-y-auto p-6 flex flex-col gap-5 scroll-smooth custom-scrollbar" id="chat-messages">
@@ -254,8 +432,7 @@
         <button
           class="prompt-chip bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 rounded-[20px] px-3.5 py-2 text-[13px] text-slate-700 dark:text-slate-200 whitespace-nowrap flex items-center gap-1.5 transition-all duration-200 shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:border-primary-pink hover:bg-pink-50 hover:text-primary-pink hover:-translate-y-[1px]"
           data-prompt="ค่าเทอม 16,500 แบ่งจ่าย 3 งวด งวดละเท่าไหร่"
-          data-prompt-en="Tuition fee 16,500 in 3 installments, how much per term?"
-          data-i18n="prompt_calc">
+          data-prompt-en="Tuition fee 16,500 in 3 installments, how much per term?" data-i18n="prompt_calc">
           <i class="fa-solid fa-calculator text-primary-pink text-xs"></i> คำนวณผ่อนค่าเทอม 3 งวด
         </button>
         <button
@@ -271,12 +448,40 @@
     <!-- Bottom Input Container -->
     <div class="px-6 py-3 pb-4 bg-chat-mainBg dark:bg-[#0F172A] flex flex-col items-center gap-2 flex-shrink-0"
       id="chat-form-container">
+      <!-- Image Attachment Preview Bar -->
+      <div id="chat-image-preview-bar"
+        class="hidden w-full max-w-[900px] items-center justify-between gap-3 px-4 py-2 rounded-2xl bg-white dark:bg-[#1E293B] border border-pink-200 dark:border-slate-700 shadow-sm">
+        <div class="flex items-center gap-3 min-w-0">
+          <img id="chat-image-preview-thumb" src="" alt="Preview"
+            class="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-600 flex-shrink-0" />
+          <div class="min-w-0">
+            <div id="chat-image-preview-name" class="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+              image.png
+            </div>
+            <div id="chat-image-preview-hint" class="text-[11px] text-slate-400">
+              พร้อมอ่านข้อความและสรุปภาพ
+            </div>
+          </div>
+        </div>
+        <button type="button" id="btn-remove-chat-image" aria-label="Remove image"
+          class="w-6 h-6 inline-flex items-center justify-center rounded-md opacity-65 hover:opacity-100 hover:bg-rose-50 dark:hover:bg-slate-700 cursor-pointer transition-all flex-shrink-0">
+          <img src="public/images/close-icon.png" alt="Remove" class="w-2.5 h-2.5 object-contain dark:invert" />
+        </button>
+      </div>
+
       <form
-        class="w-full max-w-[900px] relative flex items-center bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 rounded-[30px] py-1.5 pl-5 pr-2 shadow-[0_4px_12px_rgba(0,0,0,0.03)] transition-all duration-200 focus-within:border-primary-pink focus-within:shadow-[0_4px_16px_rgba(255,75,139,0.15)]"
+        class="w-full max-w-[900px] relative flex items-center gap-2 bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 rounded-[30px] py-1.5 pl-3 pr-2 shadow-[0_4px_12px_rgba(0,0,0,0.03)] transition-all duration-200 focus-within:border-primary-pink focus-within:shadow-[0_4px_16px_rgba(255,75,139,0.15)]"
         id="chat-form">
+        <input type="file" id="chat-image-input" accept="image/*" class="hidden" />
+        <button type="button" id="btn-attach-image" title="แนบรูปภาพเพื่ออ่านและสรุป"
+          class="w-9 h-9 rounded-full hover:bg-pink-50 dark:hover:bg-slate-700 flex items-center justify-center transition-colors flex-shrink-0 cursor-pointer">
+          <img src="public/images/attach-icon.png" alt="Attach image"
+            class="w-5 h-5 object-contain opacity-75 hover:opacity-100 dark:invert" />
+        </button>
         <input type="text" id="user-input"
           class="flex-1 border-none outline-none bg-transparent font-sans text-[15px] text-slate-800 dark:text-white py-2 placeholder-slate-400 dark:placeholder-slate-400"
-          placeholder="พิมพ์ข้อความของคุณที่นี่..." data-i18n-placeholder="input_placeholder" autocomplete="off" />
+          placeholder="พิมพ์ข้อความ หรือวาง/แนบรูปภาพเพื่อให้อ่านและสรุป..." data-i18n-placeholder="input_placeholder"
+          autocomplete="off" />
         <button type="submit" id="btn-send"
           class="w-10 h-10 rounded-full bg-slate-400 text-white flex items-center justify-center text-base transition-all duration-200 flex-shrink-0 hover:scale-105 active:scale-95 focus:bg-primary-pink focus:shadow-[0_2px_8px_rgba(255,75,139,0.4)]"
           title="ส่งข้อความ" data-i18n-title="btn_send">
@@ -340,7 +545,10 @@
       </div>
     </div>
 
+    <div id="toast-container"></div>
+
     <script src="setting.js"></script>
+    <script src="public/js/notifications.js"></script>
     <script src="public/js/app.js"></script>
 </body>
 

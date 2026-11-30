@@ -135,7 +135,23 @@
             toast_dark_off: "ปิดโหมดมืดเรียบร้อยแล้ว",
             toast_notif_on: "เปิดการแจ้งเตือนแล้ว",
             toast_notif_off: "ปิดการแจ้งเตือนแล้ว",
-            toast_cleared: "ล้างประวัติการสนทนาเรียบร้อยแล้ว"
+            toast_cleared: "ล้างประวัติการสนทนาเรียบร้อยแล้ว",
+
+            // Registration Notification System (index.html)
+            notif_bell_title: "แจ้งเตือนลงทะเบียนเรียน",
+            notif_panel_title: "แจ้งเตือนลงทะเบียนเรียน",
+            notif_enabled_badge: "เปิดแจ้งเตือน",
+            notif_disabled_badge: "ปิดแจ้งเตือน",
+            notif_test_btn: "ทดสอบแจ้งเปิดลงทะเบียน",
+            notif_refresh_btn: "อัปเดตประกาศ",
+            notif_mark_read: "อ่านทั้งหมด",
+            notif_browser_btn: "แจ้งเตือนบนเบราว์เซอร์",
+            notif_reminder_label: "ตั้งเตือนกำหนดการลงทะเบียนเอง",
+            notif_reminder_placeholder: "เช่น เปิดลงทะเบียนเทอม 2",
+            notif_add_btn: "ตั้งเตือน",
+            notif_ask_bot: "ถามแชทบอท",
+            notif_open_reg_site: "ไปที่ reg.ssru.ac.th",
+            notif_empty: "ยังไม่มีรายการแจ้งเตือนลงทะเบียน"
         },
         en: {
             // Common / Header / Navigation
@@ -269,7 +285,23 @@
             toast_dark_off: "Dark mode disabled",
             toast_notif_on: "Notifications enabled",
             toast_notif_off: "Notifications disabled",
-            toast_cleared: "Chat history cleared"
+            toast_cleared: "Chat history cleared",
+
+            // Registration Notification System (index.html)
+            notif_bell_title: "Registration Notifications",
+            notif_panel_title: "Registration Alerts",
+            notif_enabled_badge: "Enabled",
+            notif_disabled_badge: "Muted",
+            notif_test_btn: "Test Reg Open Alert",
+            notif_refresh_btn: "Sync News",
+            notif_mark_read: "Mark all read",
+            notif_browser_btn: "Browser Alerts",
+            notif_reminder_label: "Set Custom Registration Reminder",
+            notif_reminder_placeholder: "e.g. Semester 2 Registration Opens",
+            notif_add_btn: "Remind",
+            notif_ask_bot: "Ask Chatbot",
+            notif_open_reg_site: "Open reg.ssru.ac.th",
+            notif_empty: "No registration notifications yet"
         }
     };
 
@@ -381,12 +413,21 @@
 
     // Toast notification helper
     function showToast(message, icon = "fa-circle-check") {
-        const container = document.getElementById("toast-container");
-        if (!container) return;
+        let container = document.getElementById("toast-container");
+        if (!container) {
+            container = document.createElement("div");
+            container.id = "toast-container";
+            document.body.appendChild(container);
+        }
 
         const toast = document.createElement("div");
         toast.className = "toast";
-        toast.innerHTML = `<i class="fa-solid ${icon}"></i><span>${message}</span>`;
+        const iconEl = document.createElement("i");
+        iconEl.className = `fa-solid ${icon}`;
+        const textEl = document.createElement("span");
+        textEl.textContent = message;
+        toast.appendChild(iconEl);
+        toast.appendChild(textEl);
         container.appendChild(toast);
 
         setTimeout(() => {
@@ -395,6 +436,9 @@
             setTimeout(() => toast.remove(), 300);
         }, 2700);
     }
+
+    // Expose showToast globally for other pages (e.g. index.html / notifications.js)
+    window.showToast = showToast;
 
     // Initialize UI elements when DOM is ready
     document.addEventListener("DOMContentLoaded", () => {

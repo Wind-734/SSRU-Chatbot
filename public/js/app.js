@@ -14,6 +14,32 @@ document.addEventListener('DOMContentLoaded', () => {
   const sidebar = document.getElementById('sidebar');
   const sidebarOverlay = document.getElementById('sidebar-overlay');
 
+  // Pending chat image state & DOM elements (declared before init/setupEventListeners)
+  let pendingImageDataUrl = null;
+  let pendingImageName = '';
+  const chatImageInput = document.getElementById('chat-image-input');
+  const btnAttachImage = document.getElementById('btn-attach-image');
+  const imagePreviewBar = document.getElementById('chat-image-preview-bar');
+  const imagePreviewThumb = document.getElementById('chat-image-preview-thumb');
+  const imagePreviewName = document.getElementById('chat-image-preview-name');
+  const btnRemoveChatImage = document.getElementById('btn-remove-chat-image');
+
+  // AI Engine & Ollama Model Selector state & DOM elements
+  let aiProvider = localStorage.getItem('ssru_ai_provider') || 'auto';
+  let selectedOllamaModel = localStorage.getItem('ssru_ollama_model') || '';
+  let ollamaState = { online: false, models: [], baseUrl: 'http://localhost:11434', error: '' };
+
+  const btnAiModel = document.getElementById('btn-ai-model');
+  const aiModelIndicator = document.getElementById('ai-model-indicator');
+  const aiModelPanel = document.getElementById('ai-model-panel');
+  const ollamaStatusPill = document.getElementById('ollama-status-pill');
+  const btnSelectAutoAi = document.getElementById('btn-select-auto-ai');
+  const autoAiCheck = document.getElementById('auto-ai-check');
+  const btnRefreshOllama = document.getElementById('btn-refresh-ollama');
+  const ollamaModelList = document.getElementById('ollama-model-list');
+  const customOllamaForm = document.getElementById('custom-ollama-form');
+  const customOllamaInput = document.getElementById('custom-ollama-input');
+
   // Load and sync current logged in user from database session in localStorage
   function getCurrentUserStorageKey() {
     const rawUser = localStorage.getItem('currentUser');
@@ -36,6 +62,75 @@ document.addEventListener('DOMContentLoaded', () => {
     return 'ssru_current_chat_id_' + getCurrentUserStorageKey();
   }
 
+  function renderSidebarUser(user) {
+    if (!user) return;
+    const nameEl = document.getElementById('sidebar-user-name');
+    const idEl = document.getElementById('sidebar-user-id');
+    const avatarEl = document.getElementById('sidebar-user-avatar');
+    if (nameEl && user.fullName) nameEl.textContent = user.fullName;
+    if (idEl && user.studentId) idEl.textContent = `ID: ${user.studentId}`;
+    if (avatarEl) {
+      avatarEl.innerHTML = '';
+      if (user.avatarUrl) {
+        const img = document.createElement('img');
+        img.src = user.avatarUrl;
+        img.alt = user.fullName || 'Avatar';
+        img.className = 'w-full h-full object-cover';
+        avatarEl.appendChild(img);
+      } else if (user.avatar || user.fullName) {
+        avatarEl.textContent = user.avatar || user.fullName.charAt(0).toUpperCase();
+      }
+    }
+  }
+
+  async function recordSessionAccess(user) {
+    if (!user) return;
+    const sessionKey = 'ssru_session_access_logged_' + getCurrentUserStorageKey();
+    if (sessionStorage.getItem(sessionKey)) {
+      return;
+    }
+    sessionStorage.setItem(sessionKey, '1');
+
+    const nowIso = new Date().toISOString();
+    try {
+      const res = await fetch('/api/user/access-log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: user.id || null,
+          studentId: user.studentId || '',
+          email: user.email || '',
+          type: 'visit'
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data && data.success && data.user) {
+        const avatarCacheKey = 'ssru_avatar_cache_' + getCurrentUserStorageKey();
+        const cachedAvatar = localStorage.getItem(avatarCacheKey);
+        if (data.user.avatarUrl) {
+          localStorage.setItem(avatarCacheKey, data.user.avatarUrl);
+        }
+        const merged = {
+          ...user,
+          ...data.user,
+          avatarUrl: data.user.avatarUrl || user.avatarUrl || cachedAvatar || ''
+        };
+        localStorage.setItem('currentUser', JSON.stringify(merged));
+        renderSidebarUser(merged);
+        return;
+      }
+    } catch (e) { }
+
+    // Offline fallback: record access timestamp locally
+    const prevLogs = Array.isArray(user.accessLogs) ? user.accessLogs : [];
+    const updatedUser = {
+      ...user,
+      lastAccessAt: nowIso,
+      accessLogs: [{ timestamp: nowIso, type: 'visit' }, ...prevLogs].slice(0, 20)
+    };
+    localStorage.setItem('currentUser', JSON.stringify(updatedUser));
+  }
+
   function initCurrentUserProfile() {
     const rawUser = localStorage.getItem('currentUser');
     if (!rawUser) {
@@ -44,14 +139,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     try {
       const user = JSON.parse(rawUser);
-      const nameEl = document.getElementById('sidebar-user-name');
-      const idEl = document.getElementById('sidebar-user-id');
-      const avatarEl = document.getElementById('sidebar-user-avatar');
-      if (nameEl && user.fullName) nameEl.textContent = user.fullName;
-      if (idEl && user.studentId) idEl.textContent = `ID: ${user.studentId}`;
-      if (avatarEl && (user.avatar || user.fullName)) {
-        avatarEl.textContent = user.avatar || user.fullName.charAt(0).toUpperCase();
+      const avatarCacheKey = 'ssru_avatar_cache_' + getCurrentUserStorageKey();
+      const cachedAvatar = localStorage.getItem(avatarCacheKey);
+      if (!user.avatarUrl && cachedAvatar) {
+        user.avatarUrl = cachedAvatar;
+        localStorage.setItem('currentUser', JSON.stringify(user));
+      } else if (user.avatarUrl) {
+        localStorage.setItem(avatarCacheKey, user.avatarUrl);
       }
+      renderSidebarUser(user);
+      recordSessionAccess(user);
     } catch (e) {
       console.error('Error parsing currentUser:', e);
       window.location.href = 'login.html';
@@ -399,6 +496,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // แปลงข้อความ User สำหรับโหมดภาษาอังกฤษ (ป้องกันไทยปน)
   function getDisplayUserText(msgText) {
+    if (msgText === 'อ่านข้อความจากภาพและสรุปว่าภาพนี้คืออะไร') {
+      return 'Read text from this image and summarize what it is';
+    }
     const lang = localStorage.getItem('language') || 'th';
     if (lang === 'en') {
       return translateThToEn(msgText);
@@ -407,6 +507,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function getDisplayUserTextTh(msgText) {
+    if (msgText === 'Read text from this image and summarize what it is') {
+      return 'อ่านข้อความจากภาพและสรุปว่าภาพนี้คืออะไร';
+    }
     return translateEnToTh(msgText);
   }
 
@@ -415,8 +518,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!botText || typeof botText !== 'string') return '';
     const clean = botText.trim();
 
-    // ข้ามหากเป็นผลการคำนวณตัวเลข
-    if (clean.startsWith('🧮') || clean.includes('🧮 **')) {
+    // ข้ามหากเป็นผลการคำนวณตัวเลข หรือผลการอ่านและสรุปภาพ
+    if (clean.startsWith('🧮') || clean.includes('🧮 **') || clean.startsWith('🖼️') || clean.includes('🖼️ **')) {
       return clean;
     }
 
@@ -457,7 +560,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function getDisplayBotTextTh(botText) {
     if (!botText || typeof botText !== 'string') return '';
     const clean = botText.trim();
-    if (clean.startsWith('🧮') || clean.includes('🧮 **')) {
+    if (clean.startsWith('🧮') || clean.includes('🧮 **') || clean.startsWith('🖼️') || clean.includes('🖼️ **')) {
       return clean;
     }
     if (clean.includes('Hello! I am SSRU Chatbot') || clean.includes('How may I assist you today') || clean.includes('intelligent assistant for Suan Sunandha')) {
@@ -507,7 +610,24 @@ document.addEventListener('DOMContentLoaded', () => {
       localStorage.setItem(getHistoryKey(), JSON.stringify(historyData));
       localStorage.setItem(getCurrentChatIdKey(), currentHistoryId);
     } catch (e) {
-      console.error('Failed to save chat history to localStorage', e);
+      // If localStorage quota is exceeded by large images, strip older image payloads and retry
+      try {
+        const compactHistory = historyData.map((chat, chatIdx) => ({
+          ...chat,
+          messages: (chat.messages || []).map((m, msgIdx, arr) => {
+            const isRecent = chatIdx === 0 && msgIdx >= arr.length - 4;
+            if (!isRecent && m.imageUrl) {
+              const { imageUrl, ...rest } = m;
+              return rest;
+            }
+            return m;
+          })
+        }));
+        localStorage.setItem(getHistoryKey(), JSON.stringify(compactHistory));
+        localStorage.setItem(getCurrentChatIdKey(), currentHistoryId);
+      } catch (retryErr) {
+        console.error('Failed to save chat history to localStorage', retryErr);
+      }
     }
   }
 
@@ -521,39 +641,118 @@ document.addEventListener('DOMContentLoaded', () => {
     renderHistoryList();
     loadCurrentChat();
     setupEventListeners();
+    updateAiModelIndicator();
+    fetchOllamaModels();
   }
 
   function renderHistoryList() {
     if (!historyList) return;
     historyList.innerHTML = '';
+    const isEn = (localStorage.getItem('language') || 'th') === 'en';
     historyData.forEach(item => {
       const li = document.createElement('li');
       li.className = `history-item ${item.id === currentHistoryId ? 'active' : ''}`;
       li.dataset.id = item.id;
 
-      li.innerHTML = `
-        <i class="fa-regular fa-comment item-icon"></i>
-        <span class="item-title">${escapeHtml(item.title)}</span>
-        <button class="btn-delete-item" title="ลบ">
-          <i class="fa-solid fa-trash-can"></i>
-        </button>
-      `;
+      const icon = document.createElement('i');
+      icon.className = 'fa-regular fa-comment item-icon';
+
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'item-title';
+      titleSpan.textContent = item.title;
+      titleSpan.title = isEn ? 'Double-click to rename' : 'ดับเบิลคลิกเพื่อแก้ชื่อแชท';
+
+      const actions = document.createElement('div');
+      actions.className = 'history-item-actions';
+
+      const btnRename = document.createElement('button');
+      btnRename.type = 'button';
+      btnRename.className = 'btn-rename-item';
+      btnRename.title = isEn ? 'Rename chat' : 'แก้ชื่อแชท';
+      btnRename.innerHTML = '<i class="fa-solid fa-pen"></i>';
+
+      const btnDelete = document.createElement('button');
+      btnDelete.type = 'button';
+      btnDelete.className = 'btn-delete-item';
+      btnDelete.title = isEn ? 'Delete' : 'ลบ';
+      btnDelete.innerHTML = '<i class="fa-solid fa-trash-can"></i>';
+
+      actions.appendChild(btnRename);
+      actions.appendChild(btnDelete);
+
+      li.appendChild(icon);
+      li.appendChild(titleSpan);
+      li.appendChild(actions);
 
       li.addEventListener('click', (e) => {
-        if (e.target.closest('.btn-delete-item')) return;
+        if (e.target.closest('.btn-delete-item') || e.target.closest('.btn-rename-item') || e.target.closest('.item-title-input')) return;
         selectHistoryItem(item.id);
       });
 
-      const btnDelete = li.querySelector('.btn-delete-item');
-      if (btnDelete) {
-        btnDelete.addEventListener('click', (e) => {
-          e.stopPropagation();
-          deleteHistoryItem(item.id);
-        });
-      }
+      titleSpan.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        startRenameHistoryItem(li, item);
+      });
+
+      btnRename.addEventListener('click', (e) => {
+        e.stopPropagation();
+        startRenameHistoryItem(li, item);
+      });
+
+      btnDelete.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteHistoryItem(item.id);
+      });
 
       historyList.appendChild(li);
     });
+  }
+
+  function startRenameHistoryItem(li, item) {
+    const titleSpan = li.querySelector('.item-title');
+    if (!titleSpan) return;
+
+    const actions = li.querySelector('.history-item-actions');
+    if (actions) actions.style.display = 'none';
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'item-title-input';
+    input.value = item.title || '';
+    input.maxLength = 60;
+
+    let finished = false;
+    function commitRename(saveChanges) {
+      if (finished) return;
+      finished = true;
+      const nextTitle = input.value.trim();
+      const isEn = (localStorage.getItem('language') || 'th') === 'en';
+      if (saveChanges && nextTitle && nextTitle !== item.title) {
+        item.title = nextTitle;
+        item.isCustomTitle = true;
+        saveHistoryToStorage();
+        if (typeof window.showToast === 'function') {
+          window.showToast(isEn ? 'Chat renamed' : 'เปลี่ยนชื่อแชทเรียบร้อยแล้ว', 'fa-pen');
+        }
+      }
+      renderHistoryList();
+    }
+
+    input.addEventListener('click', (e) => e.stopPropagation());
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitRename(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        commitRename(false);
+      }
+    });
+    input.addEventListener('blur', () => commitRename(true));
+
+    titleSpan.replaceWith(input);
+    input.focus();
+    input.select();
   }
 
   function getCurrentChat() {
@@ -631,18 +830,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const currentLang = localStorage.getItem('language') || 'th';
     messages.forEach(msg => {
       // ปรับเปลี่ยนการแสดงผลข้อความของผู้ใช้และบอทตามโหมดภาษา
-      let displayText = msg.text;
-      if (msg.sender === 'user') {
-        displayText = currentLang === 'en' ? getDisplayUserText(msg.text) : getDisplayUserTextTh(msg.text);
-      } else if (msg.sender === 'bot') {
-        displayText = currentLang === 'en' ? getDisplayBotText(msg.text) : getDisplayBotTextTh(msg.text);
+      let displayText = msg.text || '';
+      if (msg.sender === 'user' && displayText) {
+        displayText = currentLang === 'en' ? getDisplayUserText(displayText) : getDisplayUserTextTh(displayText);
+      } else if (msg.sender === 'bot' && displayText && msg.source !== 'ollama') {
+        displayText = currentLang === 'en' ? getDisplayBotText(displayText) : getDisplayBotTextTh(displayText);
       }
-      appendMessageUI(msg.sender, displayText);
+      appendMessageUI(msg.sender, displayText, msg.imageUrl || null, msg.model || '');
     });
     scrollToBottom();
   }
 
-  function appendMessageUI(sender, text) {
+  function appendMessageUI(sender, text, imageUrl = null, modelLabel = '') {
     if (!chatMessages) return;
     const row = document.createElement('div');
     row.className = `message-row ${sender}`;
@@ -658,7 +857,47 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const bubble = document.createElement('div');
     bubble.className = 'message-bubble';
-    bubble.innerHTML = formatText(text);
+
+    if (imageUrl) {
+      const imgWrap = document.createElement('div');
+      imgWrap.className = text ? 'mb-2' : '';
+      const imgEl = document.createElement('img');
+      imgEl.src = imageUrl;
+      imgEl.alt = 'Attached image';
+      imgEl.className = 'max-w-[260px] sm:max-w-[320px] max-h-[240px] rounded-xl object-contain border border-white/30 shadow-sm cursor-pointer hover:opacity-95 transition';
+      imgEl.title = 'คลิกเพื่อดูภาพขนาดเต็ม';
+      imgEl.addEventListener('click', () => {
+        if (!String(imageUrl).startsWith('data:image/')) return;
+        const w = window.open();
+        if (w) {
+          w.document.body.style.cssText = 'margin:0;background:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;';
+          const fullImg = w.document.createElement('img');
+          fullImg.src = imageUrl;
+          fullImg.style.cssText = 'max-width:95vw;max-height:95vh;object-fit:contain;';
+          w.document.body.appendChild(fullImg);
+        }
+      });
+      imgWrap.appendChild(imgEl);
+      bubble.appendChild(imgWrap);
+    }
+
+    if (text) {
+      const textEl = document.createElement('div');
+      textEl.innerHTML = formatText(text);
+      bubble.appendChild(textEl);
+    }
+
+    if (sender === 'bot' && modelLabel) {
+      const badgeEl = document.createElement('div');
+      badgeEl.className = 'mt-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-700/60 text-[10.5px] text-slate-400 flex items-center gap-1';
+      const icon = document.createElement('i');
+      icon.className = 'fa-solid fa-microchip text-primary-pink';
+      const label = document.createElement('span');
+      label.textContent = `Ollama · ${modelLabel}`;
+      badgeEl.appendChild(icon);
+      badgeEl.appendChild(label);
+      bubble.appendChild(badgeEl);
+    }
 
     content.appendChild(bubble);
     row.appendChild(avatar);
@@ -702,27 +941,97 @@ document.addEventListener('DOMContentLoaded', () => {
     if (typingRow) typingRow.remove();
   }
 
-  async function sendMessage(text) {
-    if (!text || text.trim() === '') return;
+  function compressChatImage(file, maxDim = 1280) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Cannot read image'));
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Invalid image'));
+        img.onload = () => {
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/jpeg', 0.88));
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
 
-    const userMsg = text.trim();
+  function clearPendingImage() {
+    pendingImageDataUrl = null;
+    pendingImageName = '';
+    if (chatImageInput) chatImageInput.value = '';
+    if (imagePreviewBar) {
+      imagePreviewBar.classList.add('hidden');
+      imagePreviewBar.classList.remove('flex');
+    }
+    if (imagePreviewThumb) imagePreviewThumb.src = '';
+    toggleSendButtonState();
+  }
+
+  async function setPendingImage(file, autoSend = false) {
+    if (!file || !file.type || !file.type.startsWith('image/')) return;
+    try {
+      const dataUrl = await compressChatImage(file, 1280);
+      pendingImageDataUrl = dataUrl;
+      pendingImageName = file.name || 'pasted-image.jpg';
+      if (autoSend) {
+        await sendMessage(userInput ? userInput.value : '');
+        return;
+      }
+      if (imagePreviewThumb) imagePreviewThumb.src = dataUrl;
+      if (imagePreviewName) imagePreviewName.textContent = pendingImageName;
+      if (imagePreviewBar) {
+        imagePreviewBar.classList.remove('hidden');
+        imagePreviewBar.classList.add('flex');
+      }
+      toggleSendButtonState();
+    } catch (err) {
+      if (typeof window.showToast === 'function') {
+        const isEn = (localStorage.getItem('language') || 'th') === 'en';
+        window.showToast(isEn ? 'Could not load image' : 'ไม่สามารถอ่านไฟล์รูปภาพได้', 'fa-circle-exclamation');
+      }
+    }
+  }
+
+  async function sendMessage(text) {
+    const cleanInputText = (text || '').trim();
+    const attachedImage = pendingImageDataUrl;
+    if (!cleanInputText && !attachedImage) return;
+
+    const currentLang = localStorage.getItem('language') || 'th';
+    const userMsg = cleanInputText || (currentLang === 'en' ? 'Read text from this image and summarize what it is' : 'อ่านข้อความจากภาพและสรุปว่าภาพนี้คืออะไร');
+
     if (userInput) userInput.value = '';
+    clearPendingImage();
     toggleSendButtonState();
 
     const currentChat = getCurrentChat();
     if (!currentChat) return;
 
-    // 1. Append User Message
-    currentChat.messages.push({ sender: 'user', text: userMsg });
+    // 1. Append User Message (with optional image)
+    currentChat.messages.push({ sender: 'user', text: userMsg, imageUrl: attachedImage || null });
 
     // แปลงข้อความ User เป็นอังกฤษหากอยู่ในโหมดภาษาอังกฤษก่อนแสดงบน UI
     const displayUserMsg = getDisplayUserText(userMsg);
-    appendMessageUI('user', displayUserMsg);
+    appendMessageUI('user', displayUserMsg, attachedImage || null);
     scrollToBottom();
 
-    // Update chat title on initial prompt
-    if (currentChat.title === 'การสนทนาใหม่' || currentChat.title === 'New Chat') {
-      const titleText = displayUserMsg;
+    // Update chat title on initial prompt (unless user manually renamed it)
+    if (!currentChat.isCustomTitle && (currentChat.title === 'การสนทนาใหม่' || currentChat.title === 'New Chat')) {
+      const titleText = attachedImage && !cleanInputText
+        ? (currentLang === 'en' ? '📷 Image Analysis' : '📷 อ่านและสรุปภาพ')
+        : displayUserMsg;
       currentChat.title = titleText.length > 22 ? titleText.substring(0, 22) + '...' : titleText;
       renderHistoryList();
     }
@@ -733,39 +1042,67 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 3. Fetch from Backend API or Local Fallback
     let botReply = '';
+    let replySource = '';
+    let replyModel = '';
     try {
       const apiUrl = (window.location.origin && window.location.origin.startsWith('http'))
         ? '/api/chat'
         : 'http://localhost:3000/api/chat';
 
-      const currentLang = localStorage.getItem('language') || 'th';
+      const reqLang = localStorage.getItem('language') || 'th';
+      const recentHistory = (currentChat.messages || []).slice(-7, -1).map(m => ({
+        sender: m.sender,
+        text: m.text
+      }));
+
       const res = await fetch(apiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: userMsg, language: currentLang })
+        body: JSON.stringify({
+          message: userMsg,
+          imageDataUrl: attachedImage || undefined,
+          history: recentHistory,
+          language: reqLang,
+          provider: aiProvider,
+          ollamaModel: selectedOllamaModel
+        })
       });
 
       if (res.ok) {
         const data = await res.json();
         botReply = data.reply;
+        replySource = data.source || '';
+        replyModel = data.model || '';
       }
     } catch (apiErr) {
       // API call failed, fallback to local match
     }
 
     if (!botReply) {
-      botReply = generateResponse(userMsg);
+      botReply = attachedImage
+        ? (currentLang === 'en'
+          ? '🖼️ Unable to reach the server to analyze this image right now. Please make sure the SSRU Chatbot server is running.'
+          : '🖼️ ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่ออ่านภาพได้ในขณะนี้ กรุณาตรวจสอบว่าเปิดเซิร์ฟเวอร์แล้วค่ะ')
+        : generateResponse(userMsg);
     }
 
     setTimeout(() => {
       hideTypingIndicator();
-      currentChat.messages.push({ sender: 'bot', text: botReply });
-      const currentLang = localStorage.getItem('language') || 'th';
-      const displayReply = currentLang === 'en' ? getDisplayBotText(botReply) : getDisplayBotTextTh(botReply);
-      appendMessageUI('bot', displayReply);
+      const usedOllama = replySource === 'ollama' || replySource === 'ollama_vision' || replySource === 'ollama_ocr_summary';
+      currentChat.messages.push({
+        sender: 'bot',
+        text: botReply,
+        source: replySource,
+        model: usedOllama ? replyModel : ''
+      });
+      const activeLang = localStorage.getItem('language') || 'th';
+      const displayReply = usedOllama
+        ? botReply
+        : (activeLang === 'en' ? getDisplayBotText(botReply) : getDisplayBotTextTh(botReply));
+      appendMessageUI('bot', displayReply, null, usedOllama ? replyModel : '');
       saveHistoryToStorage();
       scrollToBottom();
-    }, 500);
+    }, 350);
   }
 
   // Helper format number
@@ -1080,16 +1417,252 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function toggleSendButtonState() {
     if (!userInput || !btnSend) return;
-    if (userInput.value.trim() !== '') {
+    if (userInput.value.trim() !== '' || Boolean(pendingImageDataUrl)) {
       btnSend.classList.add('active');
     } else {
       btnSend.classList.remove('active');
     }
   }
 
+  function setAiPanelOpen(isOpen) {
+    if (!aiModelPanel || !btnAiModel) return;
+    aiModelPanel.classList.toggle('hidden', !isOpen);
+    aiModelPanel.classList.toggle('flex', isOpen);
+    btnAiModel.setAttribute('aria-expanded', String(isOpen));
+  }
+
+  function updateAiModelIndicator() {
+    const isEn = (localStorage.getItem('language') || 'th') === 'en';
+    if (aiModelIndicator) {
+      if (aiProvider === 'ollama' && selectedOllamaModel) {
+        aiModelIndicator.textContent = `Ollama: ${selectedOllamaModel}`;
+      } else {
+        aiModelIndicator.textContent = 'SSRU Auto';
+      }
+    }
+    if (autoAiCheck) {
+      autoAiCheck.classList.toggle('hidden', aiProvider === 'ollama' && Boolean(selectedOllamaModel));
+    }
+    if (btnSelectAutoAi) {
+      const isAuto = aiProvider !== 'ollama' || !selectedOllamaModel;
+      btnSelectAutoAi.classList.toggle('border-primary-pink', isAuto);
+      btnSelectAutoAi.classList.toggle('bg-pink-50/50', isAuto);
+    }
+
+    const panelTitle = document.getElementById('ai-panel-title');
+    const autoTitle = document.getElementById('auto-ai-title');
+    const autoDesc = document.getElementById('auto-ai-desc');
+    const secLabel = document.getElementById('ollama-section-label');
+    if (panelTitle) panelTitle.textContent = isEn ? 'Select AI Engine (AI / Ollama)' : 'เลือกตัวช่วยตอบ (AI / Ollama)';
+    if (autoTitle) autoTitle.textContent = 'SSRU Auto (RAG + Gemini)';
+    if (autoDesc) autoDesc.textContent = isEn ? 'Live SSRU registrar search & math calculator' : 'ค้นหาข้อมูลทะเบียน SSRU สดและคำนวณอัตโนมัติ';
+    if (secLabel) secLabel.textContent = isEn ? 'Local Ollama Models' : 'โมเดล Ollama ในเครื่อง';
+    if (customOllamaInput) customOllamaInput.placeholder = isEn ? 'Model tag e.g. qwen2.5:7b' : 'ระบุชื่อโมเดล เช่น qwen2.5:7b';
+  }
+
+  function selectAiEngine(provider, modelName = '') {
+    aiProvider = provider === 'ollama' ? 'ollama' : 'auto';
+    selectedOllamaModel = aiProvider === 'ollama' ? String(modelName || '').trim() : '';
+    localStorage.setItem('ssru_ai_provider', aiProvider);
+    localStorage.setItem('ssru_ollama_model', selectedOllamaModel);
+    updateAiModelIndicator();
+    renderOllamaModels();
+    setAiPanelOpen(false);
+    if (typeof window.showToast === 'function') {
+      const isEn = (localStorage.getItem('language') || 'th') === 'en';
+      const msg = aiProvider === 'ollama' && selectedOllamaModel
+        ? (isEn ? `Switched to Ollama: ${selectedOllamaModel}` : `เปลี่ยนตัวช่วยตอบเป็น Ollama (${selectedOllamaModel})`)
+        : (isEn ? 'Switched to SSRU Auto' : 'เปลี่ยนเป็นโหมดอัตโนมัติ (SSRU Auto)');
+      window.showToast(msg, 'fa-microchip');
+    }
+  }
+
+  function renderOllamaModels() {
+    if (!ollamaModelList) return;
+    const isEn = (localStorage.getItem('language') || 'th') === 'en';
+
+    if (ollamaStatusPill) {
+      ollamaStatusPill.textContent = ollamaState.online
+        ? (isEn ? 'Online' : 'ออนไลน์')
+        : (isEn ? 'Offline' : 'ออฟไลน์');
+      ollamaStatusPill.className = ollamaState.online
+        ? 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200'
+        : 'text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200';
+    }
+
+    ollamaModelList.innerHTML = '';
+
+    if (!ollamaState.online) {
+      const msgBox = document.createElement('div');
+      msgBox.className = 'p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-300 leading-relaxed';
+      msgBox.textContent = isEn
+        ? `Ollama is not running at ${ollamaState.baseUrl}. Start Ollama and click refresh.`
+        : `ยังไม่พบ Ollama ที่ ${ollamaState.baseUrl} — กรุณาเปิดโปรแกรม Ollama แล้วกดรีเฟรช (หรือพิมพ์ชื่อโมเดลด้านล่างไว้ก่อนได้)`;
+      ollamaModelList.appendChild(msgBox);
+      return;
+    }
+
+    if (!Array.isArray(ollamaState.models) || ollamaState.models.length === 0) {
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-[11px] text-slate-500 text-center';
+      emptyEl.textContent = isEn
+        ? 'No models installed yet. Run: ollama pull llama3.2'
+        : 'ยังไม่มีโมเดลใน Ollama (รันคำสั่ง: ollama pull llama3.2)';
+      ollamaModelList.appendChild(emptyEl);
+      return;
+    }
+
+    ollamaState.models.forEach(m => {
+      const isActive = aiProvider === 'ollama' && selectedOllamaModel === m.name;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = isActive
+        ? 'w-full text-left p-2.5 rounded-xl border border-primary-pink bg-pink-50/60 dark:bg-pink-950/30 flex items-center justify-between gap-2 cursor-pointer transition-all'
+        : 'w-full text-left p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-primary-pink flex items-center justify-between gap-2 cursor-pointer transition-all';
+
+      const infoWrap = document.createElement('div');
+      infoWrap.className = 'min-w-0';
+
+      const nameRow = document.createElement('div');
+      nameRow.className = 'text-xs font-semibold text-slate-800 dark:text-white truncate flex items-center gap-1.5';
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = m.name;
+      nameRow.appendChild(nameSpan);
+
+      if (m.isVision) {
+        const vBadge = document.createElement('span');
+        vBadge.className = 'text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-semibold';
+        vBadge.textContent = 'Vision';
+        nameRow.appendChild(vBadge);
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'text-[10.5px] text-slate-400 truncate';
+      meta.textContent = [m.parameterSize, m.sizeLabel, m.family].filter(Boolean).join(' · ') || 'Ollama Model';
+
+      infoWrap.appendChild(nameRow);
+      infoWrap.appendChild(meta);
+      btn.appendChild(infoWrap);
+
+      if (isActive) {
+        const check = document.createElement('i');
+        check.className = 'fa-solid fa-circle-check text-primary-pink text-sm flex-shrink-0';
+        btn.appendChild(check);
+      }
+
+      btn.addEventListener('click', () => selectAiEngine('ollama', m.name));
+      ollamaModelList.appendChild(btn);
+    });
+  }
+
+  async function fetchOllamaModels(showFeedback = false) {
+    try {
+      const apiUrl = (window.location.origin && window.location.origin.startsWith('http'))
+        ? '/api/ollama/models'
+        : 'http://localhost:3000/api/ollama/models';
+      const res = await fetch(apiUrl);
+      const data = await res.json();
+      ollamaState = {
+        online: Boolean(data && data.online),
+        models: (data && Array.isArray(data.models)) ? data.models : [],
+        baseUrl: (data && data.baseUrl) || 'http://localhost:11434',
+        error: (data && data.error) || ''
+      };
+    } catch (err) {
+      ollamaState = { online: false, models: [], baseUrl: 'http://localhost:11434', error: err.message };
+    }
+    renderOllamaModels();
+    if (showFeedback && typeof window.showToast === 'function') {
+      const isEn = (localStorage.getItem('language') || 'th') === 'en';
+      window.showToast(
+        ollamaState.online
+          ? (isEn ? `Found ${ollamaState.models.length} Ollama model(s)` : `พบโมเดล Ollama ${ollamaState.models.length} รายการ`)
+          : (isEn ? 'Ollama is offline' : 'ยังไม่สามารถเชื่อมต่อ Ollama ได้'),
+        ollamaState.online ? 'fa-circle-check' : 'fa-triangle-exclamation'
+      );
+    }
+  }
+
   function setupEventListeners() {
+    if (btnAiModel && aiModelPanel) {
+      btnAiModel.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = aiModelPanel.classList.contains('hidden');
+        setAiPanelOpen(willOpen);
+        if (willOpen) fetchOllamaModels(false);
+      });
+      document.addEventListener('click', (e) => {
+        if (!aiModelPanel.classList.contains('hidden') && !aiModelPanel.contains(e.target) && !btnAiModel.contains(e.target)) {
+          setAiPanelOpen(false);
+        }
+      });
+    }
+
+    if (btnSelectAutoAi) {
+      btnSelectAutoAi.addEventListener('click', () => selectAiEngine('auto', ''));
+    }
+
+    if (btnRefreshOllama) {
+      btnRefreshOllama.addEventListener('click', () => fetchOllamaModels(true));
+    }
+
+    if (customOllamaForm && customOllamaInput) {
+      customOllamaForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const modelName = customOllamaInput.value.trim();
+        if (!modelName) return;
+        customOllamaInput.value = '';
+        selectAiEngine('ollama', modelName);
+      });
+    }
+
     if (userInput) {
       userInput.addEventListener('input', toggleSendButtonState);
+      userInput.addEventListener('paste', (e) => {
+        const items = e.clipboardData && e.clipboardData.items;
+        if (!items) return;
+        for (const item of items) {
+          if (item.type && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              e.preventDefault();
+              setPendingImage(file);
+              break;
+            }
+          }
+        }
+      });
+    }
+
+    if (btnAttachImage && chatImageInput) {
+      btnAttachImage.addEventListener('click', () => chatImageInput.click());
+      chatImageInput.addEventListener('change', async (e) => {
+        const file = e.target.files && e.target.files[0];
+        chatImageInput.value = '';
+        if (file) {
+          await setPendingImage(file, false);
+          if (userInput) userInput.focus();
+        }
+      });
+    }
+
+    if (btnRemoveChatImage) {
+      btnRemoveChatImage.addEventListener('click', clearPendingImage);
+    }
+
+    if (chatMessages) {
+      chatMessages.addEventListener('dragover', (e) => {
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+          e.preventDefault();
+        }
+      });
+      chatMessages.addEventListener('drop', (e) => {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files[0] && files[0].type && files[0].type.startsWith('image/')) {
+          e.preventDefault();
+          setPendingImage(files[0]);
+        }
+      });
     }
 
     if (chatForm) {
@@ -1291,6 +1864,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (Array.isArray(historyData)) {
       let changed = false;
       historyData.forEach(h => {
+        if (h.isCustomTitle) return;
         if (h.title === 'การสนทนาใหม่' && lang === 'en') {
           h.title = 'New Chat';
           changed = true;
@@ -1301,8 +1875,8 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       if (changed) {
         saveHistoryToStorage();
-        renderHistoryList();
       }
+      renderHistoryList();
     }
 
     // 3. Re-render transcript of current chat with active language
@@ -1310,6 +1884,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (currentChat && currentChat.messages) {
       renderTranscript(currentChat.messages);
     }
+    updateAiModelIndicator();
+    renderOllamaModels();
   }
 
   // Window Event Listeners
@@ -1321,10 +1897,22 @@ document.addEventListener('DOMContentLoaded', () => {
     if (e.key === 'language') {
       onLanguageChanged(e.newValue);
     }
+    if (e.key === 'currentUser' && e.newValue) {
+      try {
+        renderSidebarUser(JSON.parse(e.newValue));
+      } catch (err) { }
+    }
   });
 
   window.addEventListener('chatHistoryCleared', () => {
     startNewChat();
+  });
+
+  window.addEventListener('sendChatPrompt', (e) => {
+    const promptText = e.detail && e.detail.prompt;
+    if (promptText) {
+      sendMessage(promptText);
+    }
   });
 
   // Initial sync of language indicator on page load

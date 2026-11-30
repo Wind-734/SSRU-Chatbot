@@ -160,7 +160,7 @@
                             รหัสผ่าน
                         </label>
 
-                        <a href="#" class="text-xs font-medium text-primary-pink
+                        <a href="#" id="btn-forgot-password" class="text-xs font-medium text-primary-pink
                                    hover:text-primary-hover hover:underline" data-i18n="forgot_password">
                             ลืมรหัสผ่าน?
                         </a>
@@ -292,7 +292,15 @@
                     }
                     localStorage.removeItem('recentLoginIdentifier');
 
-                    // เก็บข้อมูลผู้ใช้ที่ล็อกอินปัจจุบันลง localStorage
+                    // เก็บข้อมูลผู้ใช้ที่ล็อกอินปัจจุบันลง localStorage (ผสานรูปโปรไฟล์จากแคชหากเซิร์ฟเวอร์ยังไม่มี)
+                    const userKey = String(data.user.studentId || data.user.id || data.user.email || 'guest').trim().toLowerCase();
+                    const avatarCacheKey = 'ssru_avatar_cache_' + userKey;
+                    const cachedAvatar = localStorage.getItem(avatarCacheKey);
+                    if (data.user.avatarUrl) {
+                        localStorage.setItem(avatarCacheKey, data.user.avatarUrl);
+                    } else if (cachedAvatar) {
+                        data.user.avatarUrl = cachedAvatar;
+                    }
                     localStorage.setItem('currentUser', JSON.stringify(data.user));
 
                     loginMessage.className = "rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 p-3 text-sm leading-relaxed font-medium";
@@ -315,7 +323,112 @@
             }
         });
     </script>
+    <!-- Forgot Password Email OTP Modal -->
+    <div id="forgot-password-modal"
+        class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+        <div
+            class="w-full max-w-md rounded-2xl bg-white dark:bg-slate-800 p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-700 pb-3">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-full bg-pink-50 text-primary-pink flex items-center justify-center">
+                        <i class="fa-solid fa-shield-halved"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base font-semibold text-slate-800 dark:text-white">ลืมรหัสผ่าน / ยืนยันตัวตน</h3>
+                        <p class="text-[11px] text-slate-400">ส่งรหัสยืนยัน OTP ไปยังอีเมลเจ้าของบัญชี</p>
+                    </div>
+                </div>
+                <button type="button" id="fp-btn-close" aria-label="Close"
+                    class="w-7 h-7 rounded-lg inline-flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer">
+                    <img src="public/images/close-icon.png" alt="Close" class="w-2.5 h-2.5 object-contain dark:invert">
+                </button>
+            </div>
+
+            <p id="fp-status-msg" role="status" class="hidden"></p>
+
+            <!-- Step 1: Verify Owner Identity & Send OTP -->
+            <div id="fp-step-1">
+                <form id="fp-form-step1" class="space-y-3.5">
+                    <div>
+                        <label for="fp-identifier" class="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            รหัสนักศึกษา / อาจารย์ / บุคลากร (ยืนยันความเป็นเจ้าของ)
+                        </label>
+                        <input type="text" id="fp-identifier" placeholder="เช่น 67122201001"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-900 dark:text-white px-3.5 py-2.5 text-sm outline-none focus:border-primary-pink focus:ring-2 focus:ring-pink-100">
+                    </div>
+                    <div>
+                        <label for="fp-email" class="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            อีเมลที่ใช้สมัครสมาชิก <span class="text-rose-500">*</span>
+                        </label>
+                        <input type="email" id="fp-email" required placeholder="เช่น student@ssru.ac.th"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-900 dark:text-white px-3.5 py-2.5 text-sm outline-none focus:border-primary-pink focus:ring-2 focus:ring-pink-100">
+                    </div>
+                    <button type="submit" id="fp-btn-send-otp"
+                        class="w-full rounded-lg bg-primary-pink hover:bg-primary-hover text-white py-2.5 text-sm font-medium transition cursor-pointer shadow-sm">
+                        <i class="fa-regular fa-paper-plane mr-1.5"></i> ส่งรหัสยืนยันทางอีเมล
+                    </button>
+                </form>
+            </div>
+
+            <!-- Step 2: Enter 6-Digit Email OTP -->
+            <div id="fp-step-2" class="hidden space-y-3.5">
+                <div class="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-600 dark:text-slate-300">
+                    ระบบได้ส่งรหัสยืนยัน 6 หลักไปยังอีเมล:
+                    <strong id="fp-masked-email" class="text-primary-pink">***</strong>
+                </div>
+
+                <form id="fp-form-step2" class="space-y-3">
+                    <div>
+                        <label for="fp-otp" class="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            กรอกรหัสยืนยัน 6 หลักจากอีเมล
+                        </label>
+                        <input type="text" id="fp-otp" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required
+                            placeholder="XXXXXX"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-900 dark:text-white px-3.5 py-2.5 text-center text-lg font-bold tracking-[0.4em] outline-none focus:border-primary-pink focus:ring-2 focus:ring-pink-100">
+                    </div>
+                    <button type="submit" id="fp-btn-verify-otp"
+                        class="w-full rounded-lg bg-primary-pink hover:bg-primary-hover text-white py-2.5 text-sm font-medium transition cursor-pointer">
+                        ยืนยันรหัส OTP
+                    </button>
+                    <div class="flex items-center justify-between text-xs pt-1">
+                        <button type="button" id="fp-btn-back-step1" class="text-slate-500 hover:underline cursor-pointer">
+                            ← แก้ไขอีเมล
+                        </button>
+                        <button type="button" id="fp-btn-resend-otp" class="text-primary-pink font-medium hover:underline cursor-pointer disabled:text-slate-400 disabled:no-underline">
+                            ขอรหัสยืนยันใหม่
+                        </button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- Step 3: Set New Password -->
+            <div id="fp-step-3" class="hidden">
+                <form id="fp-form-step3" class="space-y-3.5">
+                    <div>
+                        <label for="fp-new-password" class="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร)
+                        </label>
+                        <input type="password" id="fp-new-password" minlength="6" required placeholder="กรอกรหัสผ่านใหม่"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-900 dark:text-white px-3.5 py-2.5 text-sm outline-none focus:border-primary-pink focus:ring-2 focus:ring-pink-100">
+                    </div>
+                    <div>
+                        <label for="fp-confirm-password" class="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            ยืนยันรหัสผ่านใหม่
+                        </label>
+                        <input type="password" id="fp-confirm-password" minlength="6" required placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 dark:bg-slate-900 dark:text-white px-3.5 py-2.5 text-sm outline-none focus:border-primary-pink focus:ring-2 focus:ring-pink-100">
+                    </div>
+                    <button type="submit" id="fp-btn-reset-submit"
+                        class="w-full rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 text-sm font-medium transition cursor-pointer">
+                        <i class="fa-solid fa-check mr-1.5"></i> ยืนยันเปลี่ยนรหัสผ่าน
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+
     <script src="setting.js"></script>
+    <script src="public/js/forgot-password.js"></script>
 
 </body>
 

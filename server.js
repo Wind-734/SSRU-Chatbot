@@ -2,17 +2,20 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const crypto = require('crypto');
+const nodemailer = require('nodemailer');
 const { MongoClient, ObjectId } = require('mongodb');
 require('dotenv').config();
 
 const { retrieveRAGContext, RAG_DOCUMENTS } = require('./ragKnowledge');
 const { fetchLiveSSRUData, getRealtimeRAGContext } = require('./liveScraper');
+const { analyzeImageAndSummarize } = require('./imageAnalyzer');
+const { listOllamaModels, chatWithOllama } = require('./ollamaService');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '5mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.static(__dirname));
 
@@ -20,7 +23,9 @@ app.use(express.static(__dirname));
 let db = null;
 let chatHistoryCollection = null;
 let usersCollection = null;
+let passwordResetCollection = null;
 let inMemoryUsers = [];
+const inMemoryResetTokens = new Map();
 
 // Helper functions for secure password hashing using Node.js built-in crypto
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
@@ -46,6 +51,7 @@ async function initMongoDB() {
     db = client.db('ssru_chatbot');
     chatHistoryCollection = db.collection('history');
     usersCollection = db.collection('users');
+    passwordResetCollection = db.collection('password_resets');
 
     // Create unique index for email and studentId if needed
     try {
@@ -171,6 +177,83 @@ app.post('/api/auth/register', async (req, res) => {
   }
 });
 
+// Helper: build MongoDB lookup query from id / studentId / email
+function buildUserLookupQuery({ id, studentId, email }) {
+  if (id && ObjectId.isValid(String(id))) {
+    return { _id: new ObjectId(String(id)) };
+  }
+  if (studentId) return { studentId: String(studentId).trim() };
+  if (email) return { email: String(email).trim().toLowerCase() };
+  if (id) return { _id: id };
+  return null;
+}
+
+// Helper: sanitize and format user object for API responses
+function formatUserPayload(user) {
+  const userId = user._id ? user._id.toString() : user.id;
+  const fullName = user.fullName || user.name || 'User';
+  const accessLogs = Array.isArray(user.accessLogs) ? user.accessLogs : [];
+  return {
+    id: userId,
+    name: fullName,
+    fullName,
+    studentId: user.studentId || '',
+    email: user.email || '',
+    role: user.role || 'นักศึกษา',
+    faculty: user.faculty || 'คณะวิทยาศาสตร์และเทคโนโลยี',
+    major: user.major || 'วิทยาการคอมพิวเตอร์',
+    phone: user.phone || '',
+    bio: user.bio || '',
+    avatar: fullName.charAt(0).toUpperCase(),
+    avatarUrl: user.avatarUrl || '',
+    lastLoginAt: user.lastLoginAt || null,
+    previousLoginAt: user.previousLoginAt || null,
+    lastAccessAt: user.lastAccessAt || user.lastLoginAt || null,
+    loginCount: typeof user.loginCount === 'number' ? user.loginCount : accessLogs.length,
+    accessLogs: accessLogs.slice(0, 20)
+  };
+}
+
+// Helper: record login or app access timestamp into user record
+async function recordUserAccess(user, accessType, req) {
+  if (!user) return user;
+  const nowIso = new Date().toISOString();
+  const entry = {
+    timestamp: nowIso,
+    type: accessType === 'login' ? 'login' : 'visit',
+    userAgent: String((req && req.headers && req.headers['user-agent']) || '').slice(0, 120)
+  };
+
+  const prevLogs = Array.isArray(user.accessLogs) ? user.accessLogs : [];
+  const nextLogs = [entry, ...prevLogs].slice(0, 20);
+  const nextCount = (typeof user.loginCount === 'number' ? user.loginCount : 0) + (accessType === 'login' ? 1 : 0);
+  const nextLastLogin = accessType === 'login' ? nowIso : (user.lastLoginAt || nowIso);
+  const nextPrevLogin = accessType === 'login' ? (user.lastLoginAt || null) : (user.previousLoginAt || null);
+
+  if (usersCollection && user._id) {
+    await usersCollection.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          lastLoginAt: nextLastLogin,
+          previousLoginAt: nextPrevLogin,
+          lastAccessAt: nowIso,
+          loginCount: nextCount,
+          accessLogs: nextLogs,
+          updatedAt: new Date()
+        }
+      }
+    );
+  }
+
+  user.lastLoginAt = nextLastLogin;
+  user.previousLoginAt = nextPrevLogin;
+  user.lastAccessAt = nowIso;
+  user.loginCount = nextCount;
+  user.accessLogs = nextLogs;
+  return user;
+}
+
 // Login Endpoint (Supports both Student ID and Email)
 app.post('/api/auth/login', async (req, res) => {
   try {
@@ -204,26 +287,13 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'รหัสผ่านไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง' });
     }
 
-    const userId = user._id ? user._id.toString() : user.id;
-    const nameInitial = (user.fullName || 'U').charAt(0).toUpperCase();
-
-    console.log(`🔓 User logged in: ${user.fullName} (${user.studentId})`);
+    await recordUserAccess(user, 'login', req);
+    console.log(`🔓 User logged in: ${user.fullName} (${user.studentId}) at ${user.lastLoginAt}`);
 
     res.json({
       success: true,
       message: 'เข้าสู่ระบบสำเร็จ',
-      user: {
-        id: userId,
-        fullName: user.fullName,
-        studentId: user.studentId,
-        email: user.email,
-        role: user.role || 'นักศึกษา',
-        faculty: user.faculty || 'คณะวิทยาศาสตร์และเทคโนโลยี',
-        major: user.major || 'วิทยาการคอมพิวเตอร์',
-        phone: user.phone || '',
-        bio: user.bio || '',
-        avatar: nameInitial
-      }
+      user: formatUserPayload(user)
     });
   } catch (err) {
     console.error('Login API Error:', err);
@@ -231,35 +301,356 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
+// ==========================================
+// Forgot Password & Email OTP Verification
+// ==========================================
+const RESET_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const RESET_OTP_COOLDOWN_MS = 60 * 1000; // 60 seconds
+const RESET_OTP_MAX_ATTEMPTS = 5;
+
+function maskEmail(email) {
+  if (!email || !email.includes('@')) return '***';
+  const [local, domain] = email.split('@');
+  if (local.length <= 2) return `${local[0] || '*'}***@${domain}`;
+  return `${local[0]}***${local[local.length - 1]}@${domain}`;
+}
+
+function hashOtp(otp, salt) {
+  return crypto.createHmac('sha256', salt).update(String(otp)).digest('hex');
+}
+
+function safeCompareHex(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+}
+
+async function sendSecurityEmail({ to, subject, text, html }) {
+  const smtpUser = (process.env.SMTP_USER || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || '').trim();
+
+  if (!smtpUser || !smtpPass) {
+    const err = new Error('ระบบยังไม่ได้ตั้งค่าอีเมลผู้ส่ง (SMTP_USER และ SMTP_PASS) ในไฟล์ .env');
+    err.statusCode = 503;
+    throw err;
+  }
+
+  const port = Number(process.env.SMTP_PORT || 465);
+  const secure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : port === 465;
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port,
+    secure,
+    auth: { user: smtpUser, pass: smtpPass }
+  });
+
+  await transporter.sendMail({
+    from: process.env.SMTP_FROM || `SSRU Chatbot <${smtpUser}>`,
+    to,
+    subject,
+    text,
+    html
+  });
+  return { deliveryMode: 'smtp' };
+}
+
+async function findUserForReset({ identifier, email }) {
+  const cleanId = String(identifier || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+
+  if (!cleanId && !cleanEmail) {
+    return { error: 'กรุณากรอกรหัสประจำตัวหรืออีเมลที่ใช้สมัคร' };
+  }
+
+  let user = null;
+  if (cleanEmail) {
+    if (usersCollection) {
+      user = await usersCollection.findOne({ email: cleanEmail });
+    } else {
+      user = inMemoryUsers.find(u => u.email.toLowerCase() === cleanEmail);
+    }
+    // Owner verification: if both studentId and email are provided, they must match the same account
+    if (user && cleanId && cleanId.toLowerCase() !== cleanEmail && user.studentId !== cleanId) {
+      return { error: 'รหัสประจำตัวและอีเมลไม่ตรงกับบัญชีเดียวกัน กรุณาตรวจสอบอีกครั้ง' };
+    }
+  } else {
+    if (usersCollection) {
+      user = await usersCollection.findOne({
+        $or: [{ studentId: cleanId }, { email: cleanId.toLowerCase() }]
+      });
+    } else {
+      user = inMemoryUsers.find(
+        u => u.studentId === cleanId || u.email.toLowerCase() === cleanId.toLowerCase()
+      );
+    }
+  }
+
+  if (!user) {
+    return { error: 'ไม่พบบัญชีผู้ใช้งานนี้ในระบบ' };
+  }
+  if (!user.email) {
+    return { error: 'บัญชีนี้ยังไม่มีอีเมลสำหรับรับรหัสยืนยัน' };
+  }
+  return { user };
+}
+
+function getResetUserKey(user) {
+  return String(user.email).trim().toLowerCase();
+}
+
+async function getResetRecord(userKey) {
+  if (passwordResetCollection) {
+    return await passwordResetCollection.findOne({ userKey });
+  }
+  return inMemoryResetTokens.get(userKey) || null;
+}
+
+async function saveResetRecord(userKey, record) {
+  if (passwordResetCollection) {
+    await passwordResetCollection.updateOne(
+      { userKey },
+      { $set: { ...record, userKey } },
+      { upsert: true }
+    );
+  } else {
+    inMemoryResetTokens.set(userKey, { ...record, userKey });
+  }
+}
+
+async function deleteResetRecord(userKey) {
+  if (passwordResetCollection) {
+    await passwordResetCollection.deleteOne({ userKey });
+  } else {
+    inMemoryResetTokens.delete(userKey);
+  }
+}
+
+async function validateResetOtp(user, otpInput) {
+  const cleanOtp = String(otpInput || '').trim();
+  if (!/^\d{6}$/.test(cleanOtp)) {
+    return { ok: false, status: 400, error: 'กรุณากรอกรหัสยืนยัน 6 หลักให้ถูกต้อง' };
+  }
+
+  const userKey = getResetUserKey(user);
+  const record = await getResetRecord(userKey);
+  if (!record) {
+    return { ok: false, status: 400, error: 'ยังไม่ได้ขอรหัสยืนยัน หรือรหัสถูกใช้งานไปแล้ว' };
+  }
+
+  if (Date.now() > record.expiresAt) {
+    await deleteResetRecord(userKey);
+    return { ok: false, status: 400, error: 'รหัสยืนยันหมดอายุแล้ว (เกิน 10 นาที) กรุณาขอรหัสใหม่' };
+  }
+
+  if (record.attempts >= RESET_OTP_MAX_ATTEMPTS) {
+    await deleteResetRecord(userKey);
+    return { ok: false, status: 429, error: 'กรอกรหัสยืนยันผิดเกินกำหนด (5 ครั้ง) กรุณาขอรหัสใหม่' };
+  }
+
+  const candidateHash = hashOtp(cleanOtp, record.otpSalt);
+  if (!safeCompareHex(candidateHash, record.otpHash)) {
+    const nextAttempts = (record.attempts || 0) + 1;
+    if (nextAttempts >= RESET_OTP_MAX_ATTEMPTS) {
+      await deleteResetRecord(userKey);
+      return { ok: false, status: 429, error: 'กรอกรหัสยืนยันผิดครบ 5 ครั้ง ระบบได้ยกเลิกรหัสนี้แล้ว กรุณาขอรหัสใหม่' };
+    }
+    await saveResetRecord(userKey, { ...record, attempts: nextAttempts });
+    return {
+      ok: false,
+      status: 400,
+      error: `รหัสยืนยันไม่ถูกต้อง (เหลือโอกาสอีก ${RESET_OTP_MAX_ATTEMPTS - nextAttempts} ครั้ง)`
+    };
+  }
+
+  return { ok: true, userKey, record };
+}
+
+// Step 1: Request Password Reset OTP via Email
+app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const { identifier, email } = req.body || {};
+    const { user, error } = await findUserForReset({ identifier, email });
+    if (error) {
+      return res.status(404).json({ success: false, error });
+    }
+
+    const userKey = getResetUserKey(user);
+    const existing = await getResetRecord(userKey);
+    if (existing && (Date.now() - existing.createdAt) < RESET_OTP_COOLDOWN_MS) {
+      const waitSec = Math.ceil((RESET_OTP_COOLDOWN_MS - (Date.now() - existing.createdAt)) / 1000);
+      return res.status(429).json({
+        success: false,
+        error: `กรุณารออีก ${waitSec} วินาที ก่อนขอส่งรหัสยืนยันใหม่`
+      });
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpSalt = crypto.randomBytes(16).toString('hex');
+    const otpHash = hashOtp(otp, otpSalt);
+    const now = Date.now();
+
+    await saveResetRecord(userKey, {
+      userKey,
+      studentId: user.studentId,
+      email: user.email,
+      otpHash,
+      otpSalt,
+      attempts: 0,
+      verified: false,
+      createdAt: now,
+      expiresAt: now + RESET_OTP_TTL_MS
+    });
+
+    const subject = '[SSRU Chatbot] รหัสยืนยันการเปลี่ยนรหัสผ่าน (OTP)';
+    const text = `สวัสดีคุณ ${user.fullName}\n\nมีการร้องขอเปลี่ยนรหัสผ่านสำหรับบัญชี ${user.studentId}\nรหัสยืนยัน (OTP) ของคุณคือ: ${otp}\nรหัสนี้มีอายุการใช้งาน 10 นาที\n\nหากคุณไม่ได้เป็นผู้ร้องขอ กรุณาเพิกเฉยต่ออีเมลนี้และอย่าเปิดเผยรหัสนี้แก่ผู้อื่น`;
+    const html = `
+      <div style="font-family: sans-serif; max-width: 520px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <h2 style="color: #FF4B8B; margin-top: 0;">SSRU Chatbot - ยืนยันการเปลี่ยนรหัสผ่าน</h2>
+        <p>สวัสดีคุณ <strong>${user.fullName}</strong> (รหัส: ${user.studentId})</p>
+        <p>ระบบได้รับคำขอเปลี่ยนรหัสผ่านสำหรับบัญชีของคุณ กรุณานำรหัสยืนยันด้านล่างไปกรอกเพื่อยืนยันตัวตนเจ้าของบัญชี:</p>
+        <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; text-align: center; padding: 14px; background: #fdf2f8; color: #db2777; border-radius: 8px; margin: 16px 0;">
+          ${otp}
+        </div>
+        <p style="font-size: 13px; color: #475569;">รหัสนี้มีอายุการใช้งาน <strong>10 นาที</strong> และใช้ได้เพียงครั้งเดียว</p>
+        <p style="font-size: 12px; color: #ef4444;">⚠️ หากคุณไม่ได้เป็นผู้ดำเนินการ กรุณาเพิกเฉยอีเมลนี้และห้ามส่งรหัสนี้ให้ผู้อื่น</p>
+      </div>
+    `;
+
+    let mailInfo;
+    try {
+      mailInfo = await sendSecurityEmail({ to: user.email, subject, text, html });
+    } catch (mailErr) {
+      await deleteResetRecord(userKey);
+      throw mailErr;
+    }
+    const masked = maskEmail(user.email);
+
+    res.json({
+      success: true,
+      message: `ส่งรหัสยืนยัน 6 หลักไปยังอีเมล ${masked} เรียบร้อยแล้ว`,
+      maskedEmail: masked,
+      expiresInMinutes: 10,
+      deliveryMode: mailInfo.deliveryMode
+    });
+  } catch (err) {
+    console.error('Forgot Password API Error:', err);
+    res.status(err.statusCode || 500).json({
+      success: false,
+      error: err.statusCode ? err.message : ('เกิดข้อผิดพลาดในการส่งรหัสยืนยัน: ' + err.message)
+    });
+  }
+});
+
+// Step 2: Verify OTP Before Allowing New Password
+app.post('/api/auth/verify-reset-otp', async (req, res) => {
+  try {
+    const { identifier, email, otp } = req.body || {};
+    const { user, error } = await findUserForReset({ identifier, email });
+    if (error) {
+      return res.status(404).json({ success: false, error });
+    }
+
+    const check = await validateResetOtp(user, otp);
+    if (!check.ok) {
+      return res.status(check.status).json({ success: false, error: check.error });
+    }
+
+    await saveResetRecord(check.userKey, { ...check.record, verified: true });
+    res.json({
+      success: true,
+      message: 'ยืนยันรหัส OTP สำเร็จ กรุณาตั้งรหัสผ่านใหม่',
+      maskedEmail: maskEmail(user.email)
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'เกิดข้อผิดพลาดในการตรวจสอบรหัสยืนยัน: ' + err.message });
+  }
+});
+
+// Step 3: Reset Password (Requires Valid OTP) & Send Security Notification Email
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const { identifier, email, otp, newPassword } = req.body || {};
+    const { user, error } = await findUserForReset({ identifier, email });
+    if (error) {
+      return res.status(404).json({ success: false, error });
+    }
+
+    const check = await validateResetOtp(user, otp);
+    if (!check.ok) {
+      return res.status(check.status).json({ success: false, error: check.error });
+    }
+
+    const cleanNewPass = String(newPassword || '');
+    if (cleanNewPass.length < 6) {
+      return res.status(400).json({ success: false, error: 'รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร' });
+    }
+
+    const { hash, salt } = hashPassword(cleanNewPass);
+    const nowDate = new Date();
+    if (usersCollection && user._id) {
+      await usersCollection.updateOne(
+        { _id: user._id },
+        { $set: { passwordHash: hash, salt, updatedAt: nowDate } }
+      );
+    } else {
+      user.passwordHash = hash;
+      user.salt = salt;
+      user.updatedAt = nowDate;
+    }
+
+    await deleteResetRecord(check.userKey);
+
+    const changedAtText = nowDate.toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+    const alertSubject = '[SSRU Chatbot] แจ้งเตือนความปลอดภัย: รหัสผ่านของคุณถูกเปลี่ยนแล้ว';
+    const alertText = `สวัสดีคุณ ${user.fullName}\n\nรหัสผ่านสำหรับบัญชี ${user.studentId} (${user.email}) ถูกเปลี่ยนเรียบร้อยแล้วเมื่อ ${changedAtText}\nหากคุณไม่ได้เป็นผู้เปลี่ยนรหัสผ่านนี้ กรุณาติดต่อผู้ดูแลระบบหรือฝ่ายทะเบียนทันที`;
+    const alertHtml = `
+      <div style="font-family: sans-serif; max-width: 520px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+        <h2 style="color: #10b981; margin-top: 0;">SSRU Chatbot - แจ้งเตือนการเปลี่ยนรหัสผ่าน</h2>
+        <p>สวัสดีคุณ <strong>${user.fullName}</strong> (รหัส: ${user.studentId})</p>
+        <p>บัญชีของคุณได้ทำการ<strong>เปลี่ยนรหัสผ่านเรียบร้อยแล้ว</strong> เมื่อเวลา: <strong>${changedAtText}</strong></p>
+        <p style="font-size: 13px; color: #ef4444;">⚠️ หากคุณไม่ได้เป็นผู้เปลี่ยนรหัสผ่านด้วยตนเอง โปรดติดต่อผู้ดูแลระบบทันที</p>
+      </div>
+    `;
+
+    const mailInfo = await sendSecurityEmail({
+      to: user.email,
+      subject: alertSubject,
+      text: alertText,
+      html: alertHtml
+    });
+
+    const masked = maskEmail(user.email);
+    console.log(`🔐 Password reset completed for ${user.fullName} (${user.studentId}), security email sent to ${masked}`);
+
+    res.json({
+      success: true,
+      message: `เปลี่ยนรหัสผ่านสำเร็จ และส่งอีเมลแจ้งเตือนไปยัง ${masked} แล้ว`,
+      maskedEmail: masked,
+      deliveryMode: mailInfo.deliveryMode
+    });
+  } catch (err) {
+    console.error('Reset Password API Error:', err);
+    res.status(500).json({ success: false, error: 'เกิดข้อผิดพลาดในการเปลี่ยนรหัสผ่าน: ' + err.message });
+  }
+});
+
 // User Info Endpoint (Dynamic with query & fallback)
 app.get('/api/user', async (req, res) => {
   const { id, studentId, email } = req.query;
   try {
-    if ((id || studentId || email) && usersCollection) {
-      let query = {};
-      if (id) {
-        try { query._id = new ObjectId(id); } catch(e) { query._id = id; }
-      } else if (studentId) {
-        query.studentId = studentId;
-      } else if (email) {
-        query.email = email.toLowerCase();
+    if (id || studentId || email) {
+      let user = null;
+      if (usersCollection) {
+        const query = buildUserLookupQuery({ id, studentId, email });
+        if (query) user = await usersCollection.findOne(query);
+      } else {
+        user = inMemoryUsers.find(u =>
+          (id && (u._id === id || u.id === id)) ||
+          (studentId && u.studentId === String(studentId).trim()) ||
+          (email && u.email.toLowerCase() === String(email).trim().toLowerCase())
+        );
       }
-
-      const user = await usersCollection.findOne(query);
       if (user) {
-        return res.json({
-          id: user._id.toString(),
-          name: user.fullName,
-          fullName: user.fullName,
-          studentId: user.studentId,
-          email: user.email,
-          faculty: user.faculty || 'คณะวิทยาศาสตร์และเทคโนโลยี',
-          major: user.major || 'วิทยาการคอมพิวเตอร์',
-          role: user.role || 'นักศึกษา',
-          phone: user.phone || '',
-          bio: user.bio || '',
-          avatar: (user.fullName || 'U').charAt(0).toUpperCase()
-        });
+        return res.json(formatUserPayload(user));
       }
     }
   } catch (err) {
@@ -273,14 +664,20 @@ app.get('/api/user', async (req, res) => {
     faculty: 'Faculty of Science and Technology',
     major: 'Computer Science',
     role: 'นักศึกษา',
-    avatar: 'R'
+    avatar: 'R',
+    avatarUrl: '',
+    lastLoginAt: null,
+    previousLoginAt: null,
+    lastAccessAt: null,
+    loginCount: 0,
+    accessLogs: []
   });
 });
 
-// Update Profile Endpoint
+// Update Profile Endpoint (supports avatarUrl image upload/reset)
 app.put('/api/user/profile', async (req, res) => {
   try {
-    const { id, studentId, fullName, faculty, major, phone, bio, role } = req.body;
+    const { id, studentId, fullName, faculty, major, phone, bio, role, avatarUrl } = req.body;
     if (!id && !studentId) {
       return res.status(400).json({ error: 'ไม่พบข้อมูลระบุตัวตนของผู้ใช้' });
     }
@@ -295,54 +692,45 @@ app.put('/api/user/profile', async (req, res) => {
     if (bio !== undefined) updateFields.bio = bio.trim();
     if (role !== undefined) updateFields.role = role.trim();
 
-    if (usersCollection) {
-      let query = {};
-      if (id) {
-        try { query._id = new ObjectId(id); } catch(e) { query._id = id; }
-      } else {
-        query.studentId = studentId;
+    if (avatarUrl !== undefined) {
+      const cleanAvatarUrl = String(avatarUrl || '').trim();
+      const isAllowedAvatar = cleanAvatarUrl === '' ||
+        cleanAvatarUrl.startsWith('data:image/') ||
+        cleanAvatarUrl.startsWith('https://') ||
+        cleanAvatarUrl.startsWith('http://');
+      if (!isAllowedAvatar) {
+        return res.status(400).json({ error: 'รูปแบบรูปโปรไฟล์ไม่ถูกต้อง' });
       }
+      if (cleanAvatarUrl.length > 2 * 1024 * 1024) {
+        return res.status(400).json({ error: 'ขนาดรูปโปรไฟล์ใหญ่เกินไป (ต้องไม่เกิน 2MB)' });
+      }
+      updateFields.avatarUrl = cleanAvatarUrl;
+    }
 
-      await usersCollection.updateOne(query, { $set: updateFields });
+    if (usersCollection) {
+      let query = buildUserLookupQuery({ id, studentId });
+      let updateRes = await usersCollection.updateOne(query, { $set: updateFields });
+      if (updateRes.matchedCount === 0 && studentId) {
+        query = { studentId: String(studentId).trim() };
+        await usersCollection.updateOne(query, { $set: updateFields });
+      }
       const updatedUser = await usersCollection.findOne(query);
 
       if (updatedUser) {
         return res.json({
           success: true,
           message: 'บันทึกข้อมูลโปรไฟล์สำเร็จ',
-          user: {
-            id: updatedUser._id.toString(),
-            fullName: updatedUser.fullName,
-            studentId: updatedUser.studentId,
-            email: updatedUser.email,
-            role: updatedUser.role || 'นักศึกษา',
-            faculty: updatedUser.faculty || '',
-            major: updatedUser.major || '',
-            phone: updatedUser.phone || '',
-            bio: updatedUser.bio || '',
-            avatar: (updatedUser.fullName || 'U').charAt(0).toUpperCase()
-          }
+          user: formatUserPayload(updatedUser)
         });
       }
     } else {
-      let memUser = inMemoryUsers.find(u => (id && u._id === id) || (studentId && u.studentId === studentId));
+      const memUser = inMemoryUsers.find(u => (id && (u._id === id || u.id === id)) || (studentId && u.studentId === studentId));
       if (memUser) {
         Object.assign(memUser, updateFields);
         return res.json({
           success: true,
           message: 'บันทึกข้อมูลโปรไฟล์สำเร็จ',
-          user: {
-            id: memUser._id,
-            fullName: memUser.fullName,
-            studentId: memUser.studentId,
-            email: memUser.email,
-            role: memUser.role || 'นักศึกษา',
-            faculty: memUser.faculty || '',
-            major: memUser.major || '',
-            phone: memUser.phone || '',
-            bio: memUser.bio || '',
-            avatar: (memUser.fullName || 'U').charAt(0).toUpperCase()
-          }
+          user: formatUserPayload(memUser)
         });
       }
     }
@@ -350,6 +738,90 @@ app.put('/api/user/profile', async (req, res) => {
     res.json({ success: true, message: 'บันทึกข้อมูลสำเร็จ' });
   } catch (err) {
     res.status(500).json({ error: 'เกิดข้อผิดพลาดในการบันทึกข้อมูล: ' + err.message });
+  }
+});
+
+// Record Session Access Time Endpoint
+app.post('/api/user/access-log', async (req, res) => {
+  try {
+    const { id, studentId, email, type = 'visit' } = req.body || {};
+    if (!id && !studentId && !email) {
+      return res.status(400).json({ success: false, error: 'ไม่พบข้อมูลระบุตัวตนของผู้ใช้' });
+    }
+
+    let user = null;
+    if (usersCollection) {
+      const query = buildUserLookupQuery({ id, studentId, email });
+      if (query) user = await usersCollection.findOne(query);
+    } else {
+      user = inMemoryUsers.find(u =>
+        (id && (u._id === id || u.id === id)) ||
+        (studentId && u.studentId === String(studentId).trim()) ||
+        (email && u.email.toLowerCase() === String(email).trim().toLowerCase())
+      );
+    }
+
+    if (!user) {
+      return res.json({
+        success: true,
+        recordedAt: new Date().toISOString(),
+        fallback: true
+      });
+    }
+
+    await recordUserAccess(user, type, req);
+    return res.json({
+      success: true,
+      recordedAt: user.lastAccessAt,
+      user: formatUserPayload(user)
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Get Access Time History Endpoint
+app.get('/api/user/access-logs', async (req, res) => {
+  try {
+    const { id, studentId, email } = req.query;
+    if (!id && !studentId && !email) {
+      return res.status(400).json({ success: false, error: 'กรุณาระบุผู้ใช้' });
+    }
+
+    let user = null;
+    if (usersCollection) {
+      const query = buildUserLookupQuery({ id, studentId, email });
+      if (query) user = await usersCollection.findOne(query);
+    } else {
+      user = inMemoryUsers.find(u =>
+        (id && (u._id === id || u.id === id)) ||
+        (studentId && u.studentId === String(studentId).trim()) ||
+        (email && u.email.toLowerCase() === String(email).trim().toLowerCase())
+      );
+    }
+
+    if (!user) {
+      return res.json({
+        success: true,
+        lastLoginAt: null,
+        previousLoginAt: null,
+        lastAccessAt: null,
+        loginCount: 0,
+        accessLogs: []
+      });
+    }
+
+    const formatted = formatUserPayload(user);
+    return res.json({
+      success: true,
+      lastLoginAt: formatted.lastLoginAt,
+      previousLoginAt: formatted.previousLoginAt,
+      lastAccessAt: formatted.lastAccessAt,
+      loginCount: formatted.loginCount,
+      accessLogs: formatted.accessLogs
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 
@@ -462,6 +934,113 @@ app.post('/api/rag/sync', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: 'Failed to sync live data: ' + err.message });
+  }
+});
+
+// Build registration notifications from live reg.ssru.ac.th data & calendar milestones
+function buildRegistrationNotifications(liveData, simulateOpen = false) {
+  const notifications = [];
+  const syncedAt = (liveData && liveData.lastUpdatedISO) || new Date().toISOString();
+
+  if (simulateOpen) {
+    notifications.push({
+      id: 'sim-reg-open-' + Date.now(),
+      type: 'registration_open',
+      priority: 'high',
+      badge: 'เปิดลงทะเบียนแล้ว',
+      badgeEn: 'OPEN NOW',
+      title: 'เปิดระบบลงทะเบียนเรียนแล้ว!',
+      titleEn: 'Course Registration Is Now Open!',
+      message: 'ระบบ e-Regis (reg.ssru.ac.th) เปิดให้ลงทะเบียนเรียนแล้ว กรุณาตรวจสอบแผนการเรียนและยืนยันรายวิชาภายในกำหนด',
+      messageEn: 'e-Regis (reg.ssru.ac.th) is now open for course registration. Please verify your study plan and confirm courses before the deadline.',
+      prompt: 'ขั้นตอนการลงทะเบียนเรียนและปฏิทินวิชาการ',
+      promptEn: 'Course Registration Procedures & Academic Calendar',
+      sourceUrl: 'https://reg.ssru.ac.th',
+      timestamp: new Date().toISOString(),
+      isLive: false,
+      isSimulated: true
+    });
+  }
+
+  const regKeywords = ['ลงทะเบียน', 'เพิ่มถอน', 'ชำระ', 'ค่าธรรมเนียม', 'ปฏิทิน', 'ภาคเรียน', 'registration', 'enroll', 'add', 'drop', 'tuition'];
+  const announcements = (liveData && Array.isArray(liveData.announcements)) ? liveData.announcements : [];
+
+  announcements.forEach((text, index) => {
+    const lower = text.toLowerCase();
+    if (regKeywords.some(kw => lower.includes(kw))) {
+      notifications.push({
+        id: `live-reg-${index}-${text.slice(0, 16)}`,
+        type: 'live_announcement',
+        priority: 'normal',
+        badge: 'ประกาศสด',
+        badgeEn: 'LIVE',
+        title: 'ประกาศจากฝ่ายทะเบียน (reg.ssru.ac.th)',
+        titleEn: 'Registrar Live Announcement',
+        message: text,
+        messageEn: text,
+        prompt: `สอบถามเกี่ยวกับ: ${text}`,
+        promptEn: `Inquire about: ${text}`,
+        sourceUrl: 'https://reg.ssru.ac.th',
+        timestamp: syncedAt,
+        isLive: true
+      });
+    }
+  });
+
+  // Core SSRU registration reminders so users always have actionable guidance
+  notifications.push(
+    {
+      id: 'ssru-cal-register',
+      type: 'schedule_reminder',
+      priority: 'normal',
+      badge: 'กำหนดการ',
+      badgeEn: 'SCHEDULE',
+      title: 'เตรียมความพร้อมลงทะเบียนเรียน',
+      titleEn: 'Prepare for Course Registration',
+      message: 'ตรวจสอบปฏิทินวิชาการ ตารางเรียน และสถานะนักศึกษาที่ reg.ssru.ac.th ก่อนวันเปิดลงทะเบียน',
+      messageEn: 'Check the academic calendar, class schedule, and student status at reg.ssru.ac.th before registration opens.',
+      prompt: 'การลงทะเบียนเรียนภาคเรียนที่ 2',
+      promptEn: 'Semester 2 Course Registration Schedule & Procedures',
+      sourceUrl: 'https://reg.ssru.ac.th',
+      timestamp: syncedAt,
+      isLive: false
+    },
+    {
+      id: 'ssru-cal-payment',
+      type: 'payment_reminder',
+      priority: 'normal',
+      badge: 'ค่าเทอม',
+      badgeEn: 'PAYMENT',
+      title: 'แจ้งเตือนการชำระเงิน / ขอผ่อนผันค่าเทอม',
+      titleEn: 'Tuition Payment & Deferment Reminder',
+      message: 'หลังลงทะเบียนอย่าลืมพิมพ์ใบแจ้งชำระเงิน (Invoice) หรือยื่นขอผ่อนผันค่าเทอมภายในช่วงเวลาที่กำหนด',
+      messageEn: 'After registering, print your Invoice or apply for tuition deferment via reg.ssru.ac.th within the scheduled deadline.',
+      prompt: 'ขั้นตอนขอผ่อนผันค่าเทอม',
+      promptEn: 'Tuition Fee Payment Deferment Procedures',
+      sourceUrl: 'https://reg.ssru.ac.th',
+      timestamp: syncedAt,
+      isLive: false
+    }
+  );
+
+  return notifications;
+}
+
+// Registration Notifications Endpoint
+app.get('/api/notifications/registration', async (req, res) => {
+  try {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const simulateOpen = req.query.simulate === 'open';
+    const liveData = await fetchLiveSSRUData(forceRefresh);
+    const notifications = buildRegistrationNotifications(liveData, simulateOpen);
+
+    res.json({
+      success: true,
+      lastSyncedAt: liveData.lastUpdatedISO || new Date().toISOString(),
+      notifications
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message, notifications: [] });
   }
 });
 
@@ -846,16 +1425,46 @@ function evaluateMathAndTuition(query, lang = 'th') {
   return null;
 }
 
-// Chat API Endpoint with Real-Time Live RAG Integration
-app.post('/api/chat', async (req, res) => {
-  const { message, history, language } = req.body;
+// Ollama Models Discovery Endpoint
+app.get('/api/ollama/models', async (req, res) => {
+  const result = await listOllamaModels();
+  res.json(result);
+});
 
-  if (!message || message.trim() === '') {
-    return res.status(400).json({ error: 'Message cannot be empty' });
+// Chat API Endpoint with Real-Time Live RAG, Ollama & Multimodal Image OCR Integration
+app.post('/api/chat', async (req, res) => {
+  const { message, imageDataUrl, history, language, provider, ollamaModel } = req.body || {};
+
+  const cleanMsg = typeof message === 'string' ? message.trim() : '';
+  const hasImage = typeof imageDataUrl === 'string' && imageDataUrl.trim().startsWith('data:image/');
+
+  if (!cleanMsg && !hasImage) {
+    return res.status(400).json({ error: 'Message or image cannot be empty' });
   }
 
-  const cleanMsg = message.trim();
-  const isEn = language === 'en' || /^[A-Za-z0-9\s\.,\?!'-]+$/.test(cleanMsg);
+  const isEn = language === 'en' || (cleanMsg && /^[A-Za-z0-9\s\.,\?!'-]+$/.test(cleanMsg));
+
+  // 0. If user attached an image, run Vision / OCR + Summarization
+  if (hasImage) {
+    const analysis = await analyzeImageAndSummarize({
+      imageDataUrl,
+      question: cleanMsg,
+      language: isEn ? 'en' : 'th',
+      aiClient,
+      provider,
+      ollamaModel
+    });
+    if (!analysis.ok) {
+      return res.status(analysis.status || 400).json({ error: analysis.error });
+    }
+    return res.json({
+      reply: analysis.reply,
+      extractedText: analysis.extractedText || '',
+      source: analysis.source,
+      model: analysis.model || '',
+      isRealtime: false
+    });
+  }
 
   // Check if message is a direct request to translate
   if (cleanMsg.startsWith('แปล:') || cleanMsg.startsWith('translate:') || cleanMsg.startsWith('แปลภาษา')) {
@@ -898,20 +1507,47 @@ app.post('/api/chat', async (req, res) => {
     return `[หัวข้อ: ${d.title}]\n${d.content}\n(อ้างอิง: ${d.source})`;
   }).join('\n\n');
 
-  // 2. Try Gemini AI with Live Grounding if API key is configured
-  if (aiClient && process.env.GEMINI_API_KEY) {
-    try {
-      const systemInstruction = isEn
-        ? `You are SSRU Chatbot, the official intelligent assistant for Suan Sunandha Rajabhat University (SSRU).
+  const systemInstruction = isEn
+    ? `You are SSRU Chatbot, the official intelligent assistant for Suan Sunandha Rajabhat University (SSRU).
 CRITICAL: You must answer strictly and entirely in natural, fluent ENGLISH. Do NOT output Thai language in your response.
 Base your answer accurately on the official SSRU Office of the Registrar information from reg.ssru.ac.th provided below.
 If the student asks for numeric calculations (such as tuition fee breakdown, credit fees, installment deferment, scholarships, or general math), calculate accurately step-by-step, showing the formula and final answer with appropriate units.
 Be polite, professional, concise, and helpful to university students.`
-        : `คุณคือ SSRU Chatbot ผู้ช่วยอัจฉริยะประจำมหาวิทยาลัยราชภัฏสวนสุนันทา (Suan Sunandha Rajabhat University).
+    : `คุณคือ SSRU Chatbot ผู้ช่วยอัจฉริยะประจำมหาวิทยาลัยราชภัฏสวนสุนันทา (Suan Sunandha Rajabhat University).
 ตอบคำถามนักศึกษาโดยอิงข้อมูลจริงจากฝ่ายทะเบียนและประมวลผล reg.ssru.ac.th (ลิงก์: https://share.google/o9BnGzbQACRVfvE4n) เป็นหลัก.
 หากนักศึกษาถามคำนวณตัวเลข (เช่น ค่าเทอม, ค่าหน่วยกิต, การแบ่งจ่ายผ่อนผัน, ทุนการศึกษา หรือการคำนวณตัวเลขทั่วไป) ให้คำนวณอย่างถูกต้อง แสดงวิธีคิดเป็นลำดับขั้นตอน พร้อมระบุผลลัพธ์และหน่วยให้ชัดเจน.
 ตอบคำถามอย่างถูกต้อง สุภาพ ชัดเจน และเป็นกันเอง.`;
 
+  // 2A. Try Ollama Local AI if selected by the user
+  if (provider === 'ollama' && ollamaModel) {
+    try {
+      const ollamaSystem = isEn
+        ? `${systemInstruction}\n\nSSRU Reference Information:\n${ragContextText}\n\n${liveNewsText}`
+        : `${systemInstruction}\n\nข้อมูล RAG อ้างอิงปัจจุบัน (จาก reg.ssru.ac.th):\n${ragContextText}\n\n${liveNewsText}`;
+
+      const ollamaResult = await chatWithOllama({
+        model: ollamaModel,
+        message: cleanMsg,
+        systemInstruction: ollamaSystem,
+        history
+      });
+
+      return res.json({
+        reply: ollamaResult.reply,
+        source: 'ollama',
+        model: ollamaResult.model,
+        isRealtime: true,
+        lastSynced: ragContext.lastSynced,
+        ragSources: ragDocs.map(d => ({ title: isEn ? (d.titleEn || d.title) : d.title, url: d.source }))
+      });
+    } catch (ollamaErr) {
+      console.error(`Ollama (${ollamaModel}) Error, falling back:`, ollamaErr.message);
+    }
+  }
+
+  // 2B. Try Gemini AI with Live Grounding if API key is configured
+  if (aiClient && process.env.GEMINI_API_KEY) {
+    try {
       const promptUserText = isEn
         ? `${systemInstruction}\n\nSSRU Reference Information:\n${ragContextText}\n\n${liveNewsText}\n\nStudent question: "${cleanMsg}"\n\nPlease answer thoroughly in English:`
         : `${systemInstruction}\n\nข้อมูล RAG อ้างอิงปัจจุบัน (จาก reg.ssru.ac.th):\n${ragContextText}\n\n${liveNewsText}\n\nคำถามจากนักศึกษา: ${cleanMsg}`;

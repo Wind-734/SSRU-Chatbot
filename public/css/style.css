@@ -241,23 +241,52 @@ body.chat-app-page {
   color: var(--primary-pink);
 }
 
-.history-item .btn-delete-item {
+.history-item .history-item-actions {
   display: none;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.history-item:hover .history-item-actions,
+.history-item.active .history-item-actions {
+  display: flex;
+}
+
+.history-item .btn-rename-item,
+.history-item .btn-delete-item {
   background: none;
   border: none;
   color: #64748B;
   cursor: pointer;
-  padding: 4px;
+  padding: 4px 5px;
   font-size: 12px;
+  border-radius: 6px;
   transition: var(--transition-fast);
 }
 
-.history-item:hover .btn-delete-item {
-  display: block;
+.history-item .btn-rename-item:hover {
+  color: #F472B6;
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 .history-item .btn-delete-item:hover {
   color: #EF4444;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.history-item .item-title-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--primary-pink);
+  border-radius: 6px;
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  padding: 2px 8px;
+  outline: none;
 }
 
 /* Sidebar Footer Profile */
@@ -1136,4 +1165,65 @@ body.dark .slider {
 
 body.dark input:checked + .slider {
   background-color: #FF4B8B !important;
+}
+
+/* ==========================================================================
+   Toast & Registration Notification Panel Styles
+   ========================================================================== */
+#toast-container {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 300;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.toast {
+  background: #1E293B;
+  color: #FFFFFF;
+  padding: 12px 18px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  font-weight: 500;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  transition: opacity 0.3s ease, transform 0.3s ease;
+  animation: toastSlideIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.toast i {
+  color: #10B981;
+  font-size: 15px;
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+body.dark #notif-panel,
+html.dark #notif-panel,
+body.dark #ai-model-panel,
+html.dark #ai-model-panel {
+  background-color: #1E293B !important;
+  border-color: #334155 !important;
+  color: #F8FAFC !important;
+}
+
+body.dark #reg-alert-banner,
+html.dark #reg-alert-banner {
+  background: linear-gradient(90deg, rgba(255, 75, 139, 0.14), rgba(16, 185, 129, 0.12)) !important;
+  border-color: rgba(255, 75, 139, 0.35) !important;
 }
