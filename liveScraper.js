@@ -1,6 +1,6 @@
 /**
  * Live Scraper & Real-Time RAG Module for SSRU Registration Division
- * Source: https://reg.ssru.ac.th (https://share.google/o9BnGzbQACRVfvE4n)
+ * Source: https://reg.ssru.ac.th
  */
 
 const axios = require('axios');

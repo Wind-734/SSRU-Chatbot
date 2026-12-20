@@ -1,6 +1,6 @@
 /**
  * SSRU Registration & Records Division Knowledge Base (RAG Dataset)
- * Source URL: https://share.google/o9BnGzbQACRVfvE4n (https://reg.ssru.ac.th)
+ * Source URL: https://reg.ssru.ac.th
  */
 
 const RAG_DOCUMENTS = [
@@ -10,7 +10,7 @@ const RAG_DOCUMENTS = [
     title: "ขั้นตอนการลงทะเบียนเรียนและปฏิทินวิชาการ",
     titleEn: "Course Registration Procedures & Academic Calendar",
     keywords: ["ลงทะเบียน", "reg", "ปฏิทินวิชาการ", "เพิ่มถอน", "ลงทะเบียนเรียน", "แผนการเรียน", "วิชา", "register", "registration", "enroll", "enrollment", "course", "add", "drop", "calendar", "classes"],
-    source: "https://reg.ssru.ac.th (https://share.google/o9BnGzbQACRVfvE4n)",
+    source: "https://reg.ssru.ac.th",
     content: `การลงทะเบียนเรียน มหาวิทยาลัยราชภัฏสวนสุนันทา:
 1. นักศึกษาสามารถเข้าสู่ระบบ e-Regis ผ่านทางเว็บไซต์ https://reg.ssru.ac.th
 2. ไปที่เมนู "ลงทะเบียนเรียน" แล้วเลือกรายวิชาตามแผนการเรียนประจำภาคการศึกษา
@@ -30,7 +30,7 @@ const RAG_DOCUMENTS = [
     title: "การชำระเงินและการขอผ่อนผันค่าธรรมเนียมการศึกษา",
     titleEn: "Tuition Fee Payment & Deferment Guidelines",
     keywords: ["ผ่อนผัน", "ค่าเทอม", "ค่าธรรมเนียม", "จ่ายเงิน", "ชำระเงิน", "ใบแจ้งชำระ", "qr code", "ธนาคาร", "fee", "tuition", "payment", "pay", "defer", "deferment", "invoice", "bank"],
-    source: "https://reg.ssru.ac.th (https://share.google/o9BnGzbQACRVfvE4n)",
+    source: "https://reg.ssru.ac.th",
     content: `การชำระเงินและการขอผ่อนผันค่าธรรมเนียมการศึกษา:
 1. การพิมพ์ใบชำระเงิน (Invoice): เข้าสู่ระบบ e-Regis เมนู "พิมพ์ใบชำระเงิน"
 2. ช่องทางการชำระเงิน: สามารถชำระผ่าน App Mobile Banking ทุกธนาคารโดยการสแกน QR Code หรือชำระที่เคาน์เตอร์ธนาคารกรุงเทพ / ธนาคารไทยพาณิชย์
@@ -46,13 +46,13 @@ const RAG_DOCUMENTS = [
     title: "การตรวจสอบตารางสอบ ผลการเรียน และการแก้ไขเกรด",
     titleEn: "Exam Schedule, Academic Results & Grade Correction",
     keywords: ["ตารางสอบ", "สอบกลางภาค", "สอบปลายภาค", "เกรด", "ผลการเรียน", "แก้ไขเกรด", "แก้เกรด", "ติด I", "transcript", "เช็ค", "เช็คเกรด", "เช็คตารางสอบ", "exam", "test", "midterm", "final", "schedule", "grade", "grades", "gpa", "gpax", "result"],
-    source: "https://reg.ssru.ac.th (https://share.google/o9BnGzbQACRVfvE4n)",
+    source: "https://reg.ssru.ac.th",
     content: `ตารางสอบและผลการเรียน SSRU:
-1. ตารางสอบ: ตรวจสอบวัน เวลา และห้องสอบกลางภาค/ปลายภาค ได้ที่เว็บไซต์ https://reg.ssru.ac.th เมนู "ตารางสอบนักศึกษา" โดยระบุรหัสนักศึกษา
+1. ตารางสอบ: ตรวจสอบวัน เวลา และห้องสอบ ได้ที่เว็บไซต์ https://reg.ssru.ac.th เมนู "ตารางสอบนักศึกษา" โดยระบุรหัสนักศึกษา
 2. ตรวจสอบผลการเรียน: เข้าสู่ระบบ e-Regis เมนู "ผลการเรียน" เพื่อดูเกรดประจำภาคเรียนและเกรดเฉลี่ยสะสม (GPAX)
 3. การขอแก้เกรด I / I-S: นักศึกษาต้องติดต่ออาจารย์ผู้สอนเพื่อส่งมอบงานหรือประเมินผลการเรียนเพิ่มเติม จากนั้นยื่นคำร้องขอแก้ไขเกรดต่อฝ่ายทะเบียนฯ ภายในระยะเวลาที่กำหนด`,
     contentEn: `SSRU Examination Schedules and Grade Verification:
-1. Examination Schedule: Check midterm and final exam dates, times, and exam rooms at https://reg.ssru.ac.th under "Student Exam Schedule" using your Student ID.
+1. Examination Schedule: Check exam dates, times, and exam rooms at https://reg.ssru.ac.th under "Student Exam Schedule" using your Student ID.
 2. Academic Performance: Check semester grades and cumulative GPA (GPAX) in e-Regis under "Academic Results".
 3. Grade I / I-S Correction: Contact your course instructor to complete required tasks or exams, then submit a formal grade change request to the Registrar Office before the deadline.`
   },
@@ -62,7 +62,7 @@ const RAG_DOCUMENTS = [
     title: "การขอหนังสือรับรอง ใบรายงานผลการศึกษา (Transcript) ผ่านระบบ One Stop Service",
     titleEn: "Official Academic Document Request (One Stop Service)",
     keywords: ["เอกสาร", "ใบรับรอง", "transcript", "ใบเกรด", "หนังสือรับรอง", "one stop service", "ขอเอกสาร", "document", "documents", "certificate", "paper", "one stop"],
-    source: "https://reg.ssru.ac.th (https://share.google/o9BnGzbQACRVfvE4n)",
+    source: "https://reg.ssru.ac.th",
     content: `การขอเอกสารทางการศึกษา (One Stop Service):
 1. นักศึกษาสามารถยื่นคำร้องขอเอกสารออนไลน์ได้ที่เว็บไซต์ https://reg.ssru.ac.th ในระบบ One Stop Service
 2. เอกสารที่สามารถยื่นขอได้: ใบแสดงผลการเรียน (Transcript ไทย/อังกฤษ), หนังสือรับรองสถานภาพนักศึกษา, หนังสือรับรองคาดว่าจะสำเร็จการศึกษา
@@ -78,7 +78,7 @@ const RAG_DOCUMENTS = [
     title: "ทุนการศึกษาและกองทุนกู้ยืมเพื่อการศึกษา (กยศ./กรอ.)",
     titleEn: "Scholarships & Student Loan Fund (กยศ./กรอ.)",
     keywords: ["ทุน", "ทุนการศึกษา", "กยศ", "กรอ", "กู้ยืม", "ทุนเรียนดี", "ทุนขาดแคลน", "scholarship", "scholarships", "loan", "loans", "financial aid", "grant"],
-    source: "https://reg.ssru.ac.th (https://share.google/o9BnGzbQACRVfvE4n)",
+    source: "https://reg.ssru.ac.th",
     content: `ทุนการศึกษาและ กยศ./กรอ. มหาวิทยาลัยราชภัฏสวนสุนันทา:
 1. กู้ยืม กยศ. / กรอ.: นักศึกษาต้องดำเนินการผ่านระบบ DSL ของกองทุนฯ และบันทึกข้อมูลยืนยันในระบบ e-Regis / กองพัฒนานักศึกษา SSRU
 2. ทุนการศึกษามหาวิทยาลัย: มีทั้งทุนเรียนดี, ทุนขาดแคลนทุนทรัพย์ และทุนสนับสนุนกิจกรรม ติดตามประกาศเปิดรับสมัครผ่านทาง reg.ssru.ac.th และแฟนเพจกองพัฒนานักศึกษา SSRU`,
@@ -92,7 +92,7 @@ const RAG_DOCUMENTS = [
     title: "การลาพักการเรียน การรักษาสภาพ และการขอคืนสภาพนักศึกษา",
     titleEn: "Student Status, Leave of Absence & Reinstatement",
     keywords: ["ลาพัก", "ลาพักการเรียน", "พ้นสภาพ", "รักษาสภาพ", "คืนสภาพ", "สถานะนักศึกษา", "leave", "absence", "maintain", "status", "reinstatement", "drop out"],
-    source: "https://reg.ssru.ac.th (https://share.google/o9BnGzbQACRVfvE4n)",
+    source: "https://reg.ssru.ac.th",
     content: `สถานภาพนักศึกษาและการลาพักการเรียน:
 1. การขอลาพักการเรียน: หากมีเหตุจำเป็นไม่สามารถเรียนได้ ให้ยื่นคำร้องขอลาพักการเรียนผ่านระบบ e-Regis โดยต้องผ่านการอนุมัติจากอาจารย์ที่ปรึกษาและคณบดี
 2. การรักษาสภาพนักศึกษา: ต้องชำระค่าธรรมเนียมรักษาสภาพนักศึกษาตามกำหนดเพื่อมิให้พ้นสภาพการเป็นนักศึกษา
@@ -108,13 +108,13 @@ const RAG_DOCUMENTS = [
     title: "ข้อมูลติดต่อฝ่ายทะเบียนและประมวลผล มหาวิทยาลัยราชภัฏสวนสุนันทา",
     titleEn: "SSRU Office of the Registrar Contact Information",
     keywords: ["ติดต่อ", "เบอร์โทร", "สถานที่", "อาคาร 32", "ฝ่ายทะเบียน", "เวลาทำการ", "แผนที่", "contact", "location", "office", "registrar", "hours", "address", "phone", "building 32"],
-    source: "https://reg.ssru.ac.th (https://share.google/o9BnGzbQACRVfvE4n)",
+    source: "https://reg.ssru.ac.th",
     content: `ข้อมูลติดต่อ ฝ่ายทะเบียนและประมวลผล มหาวิทยาลัยราชภัฏสวนสุนันทา:
-- เว็บไซต์หลัก: https://reg.ssru.ac.th (ทางลัด: https://share.google/o9BnGzbQACRVfvE4n)
+- เว็บไซต์หลัก: https://reg.ssru.ac.th
 - สถานที่ทำการ: อาคาร 32 ชั้น 1 มหาวิทยาลัยราชภัฏสวนสุนันทา เลขที่ 1 ถนนอู่ทองนอก แขวงดุสิต เขตดุสิต กรุงเทพมหานคร 10300
 - เวลาทำการ: วันจันทร์ - วันศุกร์ เวลา 08:30 - 16:30 น. (หยุดวันเสาร์-อาทิตย์ และวันหยุดนักขัตฤกษ์)`,
     contentEn: `Contact Information - SSRU Office of the Registrar:
-- Official Website: https://reg.ssru.ac.th (Shortcut: https://share.google/o9BnGzbQACRVfvE4n)
+- Official Website: https://reg.ssru.ac.th
 - Location: Building 32, 1st Floor, Suan Sunandha Rajabhat University, 1 U-Thong Nok Road, Dusit, Bangkok 10300
 - Operating Hours: Monday - Friday 08:30 - 16:30 (Closed on weekends and public holidays)`
   }

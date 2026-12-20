@@ -90,6 +90,68 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  const emailToggle = document.getElementById('email-notif-toggle');
+  const emailInput = document.getElementById('email-notif-input');
+  const saveEmailBtn = document.getElementById('btn-save-email');
+
+  function getEmailSettings() {
+    try {
+      return JSON.parse(localStorage.getItem('ssru_email_notif_' + getUserKey()) || '{}');
+    } catch (e) { return {}; }
+  }
+
+  function loadEmailSettings() {
+    const s = getEmailSettings();
+    if (emailToggle) emailToggle.checked = !!s.enabled;
+    if (emailInput) emailInput.value = s.email || '';
+  }
+
+  async function postJSON(url, body, method = 'POST') {
+    const res = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+
+  async function saveEmailSettings() {
+    const isEn = getLang() === 'en';
+    const email = emailInput.value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(email)) {
+      notifyToast(isEn ? 'Invalid email' : 'รูปแบบอีเมลไม่ถูกต้อง', 'fa-circle-exclamation');
+      return;
+    }
+    const enabled = emailToggle.checked;
+    try {
+      await postJSON('/api/notifications/email-settings',
+        { userKey: getUserKey(), email, enabled }, 'PUT');
+      localStorage.setItem('ssru_email_notif_' + getUserKey(), JSON.stringify({ email, enabled }));
+      notifyToast(isEn ? 'Email settings saved' : 'บันทึกการตั้งค่าอีเมลแล้ว', 'fa-circle-check');
+      // ส่งเตือนที่ตั้งไว้ก่อนหน้านี้ขึ้นเซิร์ฟเวอร์ด้วย
+      if (enabled) getReminders().filter(r => !r.triggered).forEach(syncReminderToServer);
+    } catch (e) {
+      notifyToast(isEn ? 'Could not save email settings' : 'บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง', 'fa-triangle-exclamation');
+    }
+  }
+
+  function syncReminderToServer(r) {
+    if (!getEmailSettings().enabled) return;
+    postJSON('/api/notifications/email-reminders', {
+      userKey: getUserKey(), clientId: r.id, title: r.title, dueAt: r.dueAt
+    }).catch(() => { });
+  }
+
+  function deleteReminderOnServer(id) {
+    fetch('/api/notifications/email-reminders/' + encodeURIComponent(getUserKey()) + '/' + encodeURIComponent(id),
+      { method: 'DELETE' }).catch(() => { });
+  }
+
+  if (saveEmailBtn) saveEmailBtn.addEventListener('click', saveEmailSettings);
+  loadEmailSettings();
+
+
   function sendBrowserNotification(title, body) {
     if (!isNotifEnabled()) return;
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -244,6 +306,7 @@ document.addEventListener('DOMContentLoaded', () => {
         delBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           saveReminders(getReminders().filter(r => r.id !== item.id));
+          deleteReminderOnServer(item.id);
           renderNotifications();
         });
         rightControls.appendChild(delBtn);
@@ -493,6 +556,8 @@ document.addEventListener('DOMContentLoaded', () => {
       };
       reminders.unshift(newReminder);
       saveReminders(reminders);
+      //จัดการ submit
+      syncReminderToServer(newReminder);
 
       if (reminderTitleInput) reminderTitleInput.value = '';
       setDefaultReminderTime();

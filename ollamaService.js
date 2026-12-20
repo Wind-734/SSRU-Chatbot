@@ -85,9 +85,12 @@ async function chatWithOllama({ model, message, systemInstruction, history = [],
     {
       model: targetModel,
       messages,
-      stream: false
+      stream: false,
+      options: {
+        temperature: 0.25
+      }
     },
-    { timeout: 60000 }
+    { timeout: 180000 }
   );
 
   const replyText = res.data && res.data.message && res.data.message.content

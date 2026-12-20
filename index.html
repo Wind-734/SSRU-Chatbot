@@ -114,13 +114,28 @@
     </div>
 
     <!-- New Chat Button -->
-    <div class="px-4 pb-4">
+    <div class="px-4 pb-3">
       <button
         class="w-full py-3 px-5 bg-gradient-to-br from-[#FF4B8B] to-[#F43F5E] text-white rounded-full font-medium flex items-center justify-center gap-2.5 shadow-[0_4px_14px_rgba(255,75,139,0.35)] hover:-translate-y-[1px] hover:shadow-[0_6px_20px_rgba(255,75,139,0.5)] active:translate-y-0 transition-all duration-200"
         id="btn-new-chat">
         <i class="fa-solid fa-plus"></i>
         <span data-i18n="new_chat">การสนทนาใหม่</span>
       </button>
+    </div>
+
+    <!-- Chat History Search -->
+    <div class="px-4 pb-2">
+      <div class="relative flex items-center">
+        <i class="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3 pointer-events-none"></i>
+        <input type="text" id="history-search-input"
+          class="w-full bg-white/10 border border-white/10 focus:border-primary-pink rounded-xl py-2 pl-8 pr-8 text-xs text-white placeholder-slate-400 outline-none transition-colors"
+          placeholder="ค้นหาประวัติแชท..." data-i18n-placeholder="search_chat_placeholder" autocomplete="off" />
+        <button type="button" id="btn-clear-history-search"
+          class="hidden absolute right-2 w-5 h-5 rounded-full hover:bg-white/15 text-slate-400 hover:text-white items-center justify-center text-[11px] cursor-pointer transition-colors"
+          title="ล้างการค้นหา" data-i18n-title="clear_search" aria-label="ล้างการค้นหา">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
     </div>
 
     <!-- Chat History Section -->
@@ -236,16 +251,21 @@
 
     <!-- AI Model & Ollama Picker Panel -->
     <div id="ai-model-panel"
-      class="hidden absolute top-[70px] right-4 sm:right-20 w-[calc(100%-2rem)] sm:w-[340px] max-h-[75vh] bg-white border border-slate-200 rounded-2xl shadow-2xl z-[120] flex-col overflow-hidden animate-fade-in">
+      class="hidden absolute top-[70px] right-4 sm:right-20 w-[calc(100%-2rem)] sm:w-[400px] max-h-[78vh] bg-white border border-slate-200 rounded-2xl shadow-2xl z-[120] flex-col overflow-hidden animate-fade-in">
       <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <i class="fa-solid fa-microchip text-primary-pink"></i>
-          <h2 id="ai-panel-title" class="text-sm font-semibold text-slate-800 dark:text-white">
-            เลือกตัวช่วยตอบ (AI / Ollama)
-          </h2>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <i class="fa-solid fa-microchip text-primary-pink"></i>
+            <h2 id="ai-panel-title" class="text-sm font-semibold text-slate-800 dark:text-white">
+              เลือกตัวช่วยตอบ (AI / Ollama)
+            </h2>
+          </div>
+          <p id="ai-panel-subtitle" class="text-[11px] text-slate-400 mt-0.5">
+            แต่ละตัวเลือกเหมาะกับงานต่างกัน สลับเปลี่ยนได้ตลอดเวลา
+          </p>
         </div>
         <span id="ollama-status-pill"
-          class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+          class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 flex-shrink-0">
           กำลังตรวจ...
         </span>
       </div>
@@ -253,23 +273,40 @@
       <div class="p-3 space-y-3 overflow-y-auto custom-scrollbar">
         <!-- Built-in Auto Mode -->
         <button type="button" id="btn-select-auto-ai"
-          class="w-full text-left p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-primary-pink transition-all cursor-pointer flex items-center justify-between gap-2">
-          <div>
-            <div id="auto-ai-title" class="text-xs font-semibold text-slate-800 dark:text-white">
-              SSRU Auto (RAG + Gemini)
+          class="w-full text-left p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-primary-pink transition-all cursor-pointer flex items-start justify-between gap-2">
+          <div class="space-y-1">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span id="auto-ai-title" class="text-xs font-semibold text-slate-800 dark:text-white">
+                SSRU Auto (RAG + Gemini)
+              </span>
+              <span id="auto-ai-badge"
+                class="text-[9.5px] px-1.5 py-0.5 rounded-full bg-pink-100 text-primary-pink font-semibold">
+                แนะนำ · ข้อมูลมหาลัย
+              </span>
             </div>
-            <div id="auto-ai-desc" class="text-[11px] text-slate-500 dark:text-slate-400">
-              ค้นหาข้อมูลทะเบียน SSRU สดและคำนวณอัตโนมัติ
+            <div id="auto-ai-desc" class="text-[11px] text-slate-500 dark:text-slate-300 leading-relaxed">
+              คือระบบหลักของแชทบอท — ค้นหาข้อมูลทะเบียน SSRU สด (ลงทะเบียน/ค่าเทอม/ปฏิทิน) และคำนวณตัวเลขได้แม่นยำ
             </div>
           </div>
-          <i id="auto-ai-check" class="fa-solid fa-circle-check text-primary-pink text-sm"></i>
+          <i id="auto-ai-check" class="fa-solid fa-circle-check text-primary-pink text-sm mt-0.5 flex-shrink-0"></i>
         </button>
 
-        <!-- Ollama Section -->
-        <div class="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-700">
+        <!-- Cloud AI Section (Groq / OpenRouter when configured) -->
+        <div id="cloud-ai-section" class="hidden space-y-2 pt-1 border-t border-slate-100 dark:border-slate-700">
+          <div class="flex items-center justify-between">
+            <span id="cloud-section-label" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              AI บนคลาวด์สาธารณะ (ใช้ได้ทุกเครื่อง)
+            </span>
+          </div>
+          <div id="cloud-model-list" class="space-y-2">
+          </div>
+        </div>
+
+        <!-- Ollama Section (hidden automatically on public hosts if Ollama is offline) -->
+        <div id="ollama-section" class="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-700">
           <div class="flex items-center justify-between">
             <span id="ollama-section-label" class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              โมเดล Ollama ในเครื่อง
+              โมเดล Ollama
             </span>
             <button type="button" id="btn-refresh-ollama"
               class="text-[11px] text-primary-pink hover:underline font-medium cursor-pointer flex items-center gap-1">
@@ -278,7 +315,7 @@
             </button>
           </div>
 
-          <div id="ollama-model-list" class="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar">
+          <div id="ollama-model-list" class="space-y-2 max-h-64 overflow-y-auto custom-scrollbar">
           </div>
 
           <form id="custom-ollama-form" class="flex gap-1.5 pt-1">
@@ -369,7 +406,22 @@
           อ่านทั้งหมด
         </button>
       </div>
-
+      <!--การแจ้งเตือนอีเมล-->
+      <div class="px-3 py-2.5 border-b border-slate-200 dark:border-slate-700 flex flex-col gap-2">
+        <label
+          class="flex items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 cursor-pointer">
+          <input type="checkbox" id="email-notif-toggle" class="accent-[#FF4B8B]" />
+          <span>ส่งแจ้งเตือนไปทางอีเมลด้วย</span>
+        </label>
+        <div class="flex gap-1.5">
+          <input type="email" id="email-notif-input" placeholder="you@email.com"
+            class="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-white outline-none focus:border-primary-pink" />
+          <button type="button" id="btn-save-email"
+            class="px-2.5 py-1.5 rounded-lg bg-slate-800 dark:bg-primary-pink text-white text-xs font-medium hover:opacity-90 cursor-pointer flex-shrink-0">
+            บันทึก
+          </button>
+        </div>
+      </div>
       <!-- Custom Registration Reminder Form -->
       <form id="custom-reminder-form"
         class="px-3 py-2.5 border-b border-slate-200 dark:border-slate-700 flex flex-col gap-2">
@@ -408,8 +460,8 @@
       <div class="flex gap-2 overflow-x-auto py-1.5 custom-scrollbar">
         <button
           class="prompt-chip bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 rounded-[20px] px-3.5 py-2 text-[13px] text-slate-700 dark:text-slate-200 whitespace-nowrap flex items-center gap-1.5 transition-all duration-200 shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:border-primary-pink hover:bg-pink-50 hover:text-primary-pink hover:-translate-y-[1px]"
-          data-prompt="การลงทะเบียนเรียนภาคเรียนที่ 2"
-          data-prompt-en="Semester 2 Course Registration Schedule & Procedures" data-i18n="prompt_reg">
+          data-prompt="การลงทะเบียนเรียนภาคเรียน" data-prompt-en="Course Registration Schedule & Procedures"
+          data-i18n="prompt_reg">
           <i class="fa-regular fa-calendar-check text-primary-pink text-xs"></i> การลงทะเบียนเรียนภาคเรียน
         </button>
         <button
@@ -420,8 +472,8 @@
         </button>
         <button
           class="prompt-chip bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 rounded-[20px] px-3.5 py-2 text-[13px] text-slate-700 dark:text-slate-200 whitespace-nowrap flex items-center gap-1.5 transition-all duration-200 shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:border-primary-pink hover:bg-pink-50 hover:text-primary-pink hover:-translate-y-[1px]"
-          data-prompt="ตารางสอบปลายภาค" data-prompt-en="Final Examination Schedule" data-i18n="prompt_exam">
-          <i class="fa-regular fa-clock text-primary-pink text-xs"></i> ตารางสอบปลายภาค
+          data-prompt="ตารางสอบ" data-prompt-en="Exam Schedule" data-i18n="prompt_exam">
+          <i class="fa-regular fa-clock text-primary-pink text-xs"></i> ตารางสอบ
         </button>
         <button
           class="prompt-chip bg-white dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 rounded-[20px] px-3.5 py-2 text-[13px] text-slate-700 dark:text-slate-200 whitespace-nowrap flex items-center gap-1.5 transition-all duration-200 shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:border-primary-pink hover:bg-pink-50 hover:text-primary-pink hover:-translate-y-[1px]"
@@ -448,6 +500,22 @@
     <!-- Bottom Input Container -->
     <div class="px-6 py-3 pb-4 bg-chat-mainBg dark:bg-[#0F172A] flex flex-col items-center gap-2 flex-shrink-0"
       id="chat-form-container">
+      <!-- Voice Input Listening Indicator Bar -->
+      <div id="voice-status-bar"
+        class="hidden w-full max-w-[900px] items-center justify-between gap-3 px-4 py-2 rounded-2xl bg-rose-50/95 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 shadow-sm animate-fade-in">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping flex-shrink-0"></span>
+          <span id="voice-status-text" class="text-xs font-medium text-rose-700 dark:text-rose-200 truncate">
+            กำลังฟังเสียง... พูดได้เลย (กดปุ่มไมค์อีกครั้งเพื่อหยุด)
+          </span>
+        </div>
+        <button type="button" id="btn-stop-voice-bar"
+          class="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-[11px] font-medium cursor-pointer transition-colors flex-shrink-0"
+          data-i18n="voice_stop_btn">
+          หยุดฟัง
+        </button>
+      </div>
+
       <!-- Image Attachment Preview Bar -->
       <div id="chat-image-preview-bar"
         class="hidden w-full max-w-[900px] items-center justify-between gap-3 px-4 py-2 rounded-2xl bg-white dark:bg-[#1E293B] border border-pink-200 dark:border-slate-700 shadow-sm">
@@ -482,10 +550,20 @@
           class="flex-1 border-none outline-none bg-transparent font-sans text-[15px] text-slate-800 dark:text-white py-2 placeholder-slate-400 dark:placeholder-slate-400"
           placeholder="พิมพ์ข้อความ หรือวาง/แนบรูปภาพเพื่อให้อ่านและสรุป..." data-i18n-placeholder="input_placeholder"
           autocomplete="off" />
+        <button type="button" id="btn-mic"
+          class="w-9 h-9 rounded-full hover:bg-pink-50 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 hover:text-primary-pink flex items-center justify-center transition-all flex-shrink-0 cursor-pointer"
+          title="พูดด้วยเสียง (ไมโครโฟน)" data-i18n-title="btn_mic" aria-label="พูดด้วยเสียง">
+          <i class="fa-solid fa-microphone text-base"></i>
+        </button>
         <button type="submit" id="btn-send"
           class="w-10 h-10 rounded-full bg-slate-400 text-white flex items-center justify-center text-base transition-all duration-200 flex-shrink-0 hover:scale-105 active:scale-95 focus:bg-primary-pink focus:shadow-[0_2px_8px_rgba(255,75,139,0.4)]"
           title="ส่งข้อความ" data-i18n-title="btn_send">
           <i class="fa-solid fa-paper-plane"></i>
+        </button>
+        <button type="button" id="btn-stop"
+          class="hidden w-10 h-10 rounded-full bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800/70 items-center justify-center transition-all duration-200 flex-shrink-0 hover:scale-105 active:scale-95 cursor-pointer shadow-sm"
+          title="หยุดการตอบของ AI" data-i18n-title="btn_stop" aria-label="หยุดการตอบของ AI">
+          <img src="public/images/stop-icon.png" alt="Stop" class="w-6 h-6 object-contain" />
         </button>
       </form>
       <div class="text-[11.5px] text-slate-400 dark:text-slate-500 text-center mt-1" data-i18n="disclaimer">
@@ -540,6 +618,33 @@
           <button type="button" id="btn-confirm-clear-all" data-i18n="clear_all"
             class="flex-1 py-2.5 px-4 bg-rose-500 text-white rounded-xl text-sm font-medium hover:bg-rose-600 transition-colors cursor-pointer shadow-md shadow-rose-200">
             ล้างทั้งหมด
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Delete Single Message Confirmation Modal -->
+    <div id="delete-message-modal"
+      class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4 opacity-0 pointer-events-none transition-all duration-300">
+      <div id="delete-message-modal-card"
+        class="bg-white rounded-2xl p-6 w-full max-w-sm shadow-2xl transform scale-95 transition-all duration-300 text-center">
+        <div
+          class="w-14 h-14 bg-rose-50 text-rose-500 rounded-full flex items-center justify-center mx-auto mb-4 border border-rose-100">
+          <img src="public/images/delete-icon.png" alt="Delete" class="w-6 h-6 object-contain">
+        </div>
+        <h3 class="text-lg font-semibold text-slate-800 mb-1" data-i18n="confirm_delete_msg_title">
+          ยืนยันการลบข้อความ</h3>
+        <p class="text-sm text-slate-500 mb-6" data-i18n="confirm_delete_msg_desc">
+          คุณต้องการลบข้อความนี้ออกจากแชทใช่หรือไม่?
+          (การกระทำนี้ไม่สามารถย้อนกลับได้)</p>
+        <div class="flex items-center gap-3">
+          <button type="button" id="btn-cancel-delete-msg" data-i18n="cancel"
+            class="flex-1 py-2.5 px-4 border border-slate-200 text-slate-600 rounded-xl text-sm font-medium hover:bg-slate-50 transition-colors cursor-pointer">
+            ยกเลิก
+          </button>
+          <button type="button" id="btn-confirm-delete-msg" data-i18n="btn_confirm_delete_msg"
+            class="flex-1 py-2.5 px-4 bg-rose-500 text-white rounded-xl text-sm font-medium hover:bg-rose-600 transition-colors cursor-pointer shadow-md shadow-rose-200">
+            ลบข้อความ
           </button>
         </div>
       </div>

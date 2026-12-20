@@ -3,13 +3,23 @@ const cors = require('cors');
 const path = require('path');
 const crypto = require('crypto');
 const nodemailer = require('nodemailer');
+const cron = require('node-cron');
 const { MongoClient, ObjectId } = require('mongodb');
 require('dotenv').config();
 
 const { retrieveRAGContext, RAG_DOCUMENTS } = require('./ragKnowledge');
 const { fetchLiveSSRUData, getRealtimeRAGContext } = require('./liveScraper');
-const { analyzeImageAndSummarize } = require('./imageAnalyzer');
+const {
+  analyzeImageAndSummarize,
+  getUnsafeImageRefusalReply,
+  isUnsafeImageTextOrQuestion,
+  isModelSafetyRefusal,
+  isSafetyPolicyError,
+  UNSAFE_CONTENT_TOKEN
+} = require('./imageAnalyzer');
 const { listOllamaModels, chatWithOllama } = require('./ollamaService');
+const { getAvailableCloudEngines, chatWithCloudProvider } = require('./cloudAiService');
+const { generateGeminiWithFallback } = require('./geminiService');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -22,6 +32,12 @@ app.use(express.static(__dirname));
 // MongoDB Atlas connection instance
 let db = null;
 let chatHistoryCollection = null;
+let emailPrefsCollection = null;
+let emailRemindersCollection = null;
+let announcedCollection = null;
+const inMemoryEmailPrefs = new Map();     // userKey -> { email, enabled }
+const inMemoryEmailReminders = [];        // { userKey, clientId, title, dueAt, sent }
+const inMemoryAnnounced = new Set();
 let usersCollection = null;
 let passwordResetCollection = null;
 let inMemoryUsers = [];
@@ -52,6 +68,14 @@ async function initMongoDB() {
     chatHistoryCollection = db.collection('history');
     usersCollection = db.collection('users');
     passwordResetCollection = db.collection('password_resets');
+    emailPrefsCollection = db.collection('email_prefs');
+    emailRemindersCollection = db.collection('email_reminders');
+    announcedCollection = db.collection('announced_notifs');
+    try {
+      await emailPrefsCollection.createIndex({ userKey: 1 }, { unique: true });
+      await emailRemindersCollection.createIndex({ userKey: 1, clientId: 1 }, { unique: true });
+      await announcedCollection.createIndex({ id: 1 }, { unique: true });
+    } catch (e) { }
 
     // Create unique index for email and studentId if needed
     try {
@@ -913,7 +937,7 @@ app.get('/api/rag/documents', async (req, res) => {
   const liveData = await fetchLiveSSRUData();
   res.json({
     isRealtime: true,
-    sourceUrl: 'https://share.google/o9BnGzbQACRVfvE4n',
+    sourceUrl: 'https://reg.ssru.ac.th',
     targetUrl: 'https://reg.ssru.ac.th',
     lastSyncedAt: liveData.lastUpdatedISO || new Date().toISOString(),
     liveAnnouncementsCount: liveData.announcements.length,
@@ -999,8 +1023,8 @@ function buildRegistrationNotifications(liveData, simulateOpen = false) {
       titleEn: 'Prepare for Course Registration',
       message: 'ตรวจสอบปฏิทินวิชาการ ตารางเรียน และสถานะนักศึกษาที่ reg.ssru.ac.th ก่อนวันเปิดลงทะเบียน',
       messageEn: 'Check the academic calendar, class schedule, and student status at reg.ssru.ac.th before registration opens.',
-      prompt: 'การลงทะเบียนเรียนภาคเรียนที่ 2',
-      promptEn: 'Semester 2 Course Registration Schedule & Procedures',
+      prompt: 'การลงทะเบียนเรียน',
+      promptEn: 'Course Registration Schedule & Procedures',
       sourceUrl: 'https://reg.ssru.ac.th',
       timestamp: syncedAt,
       isLive: false
@@ -1027,12 +1051,160 @@ function buildRegistrationNotifications(liveData, simulateOpen = false) {
 }
 
 // Registration Notifications Endpoint
+// ===== Email notification helpers (ระดับบนสุดของไฟล์) =====
+const escHtml = s => String(s).replace(/[&<>"']/g,
+  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function notifEmailHtml(title, message) {
+  return `
+    <div style="font-family: sans-serif; max-width: 520px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+      <h2 style="color: #FF4B8B; margin-top: 0;">SSRU Chatbot - ${escHtml(title)}</h2>
+      <p>${escHtml(message)}</p>
+      <p><a href="https://reg.ssru.ac.th">เปิด reg.ssru.ac.th</a></p>
+      <hr><small style="color:#64748b;">ปิดรับอีเมลได้ที่แผงแจ้งเตือนในหน้า SSRU Chatbot</small>
+    </div>`;
+}
+
+async function getEnabledEmailPrefs() {
+  if (emailPrefsCollection) return await emailPrefsCollection.find({ enabled: true }).toArray();
+  return [...inMemoryEmailPrefs.values()].filter(p => p.enabled);
+}
+
+async function getPrefFor(userKey) {
+  if (emailPrefsCollection) return await emailPrefsCollection.findOne({ userKey });
+  return inMemoryEmailPrefs.get(userKey) || null;
+}
+
+async function emailAnnouncementOnce(n) {
+  try {
+    if (announcedCollection) {
+      const r = await announcedCollection.updateOne(
+        { id: n.id }, { $setOnInsert: { id: n.id, at: new Date() } }, { upsert: true });
+      if (!r.upsertedCount) return;
+    } else {
+      if (inMemoryAnnounced.has(n.id)) return;
+      inMemoryAnnounced.add(n.id);
+    }
+    const prefs = await getEnabledEmailPrefs();
+    for (const p of prefs) {
+      await sendSecurityEmail({
+        to: p.email,
+        subject: `[SSRU Chatbot] ${n.title}`,
+        text: `${n.title}\n${n.message}\nhttps://reg.ssru.ac.th`,
+        html: notifEmailHtml(n.title, n.message)
+      }).catch(e => console.error('Announce mail error:', e.message));
+    }
+  } catch (err) {
+    console.error('emailAnnouncementOnce error:', err.message);
+  }
+}
+
+// ===== Email notification endpoints =====
+app.put('/api/notifications/email-settings', async (req, res) => {
+  const { userKey, email, enabled } = req.body || {};
+  const cleanKey = String(userKey || '').trim().toLowerCase();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanKey || !/^\S+@\S+\.\S+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'invalid' });
+  }
+  const doc = { userKey: cleanKey, email: cleanEmail, enabled: !!enabled, updatedAt: new Date() };
+  try {
+    if (emailPrefsCollection) {
+      await emailPrefsCollection.updateOne({ userKey: cleanKey }, { $set: doc }, { upsert: true });
+    } else {
+      inMemoryEmailPrefs.set(cleanKey, doc);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/notifications/email-reminders', async (req, res) => {
+  const { userKey, clientId, title, dueAt } = req.body || {};
+  const cleanKey = String(userKey || '').trim().toLowerCase();
+  const due = new Date(dueAt);
+  if (!cleanKey || !clientId || !title || isNaN(due)) {
+    return res.status(400).json({ error: 'invalid' });
+  }
+  const doc = {
+    userKey: cleanKey, clientId: String(clientId), title: String(title).slice(0, 200),
+    dueAt: due, sent: false
+  };
+  try {
+    if (emailRemindersCollection) {
+      await emailRemindersCollection.updateOne(
+        { userKey: cleanKey, clientId: doc.clientId }, { $set: doc }, { upsert: true });
+    } else {
+      const i = inMemoryEmailReminders.findIndex(r => r.userKey === cleanKey && r.clientId === doc.clientId);
+      if (i >= 0) inMemoryEmailReminders[i] = doc; else inMemoryEmailReminders.push(doc);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/notifications/email-reminders/:userKey/:id', async (req, res) => {
+  const userKey = String(req.params.userKey).trim().toLowerCase();
+  const clientId = String(req.params.id);
+  try {
+    if (emailRemindersCollection) {
+      await emailRemindersCollection.deleteOne({ userKey, clientId });
+    } else {
+      const i = inMemoryEmailReminders.findIndex(r => r.userKey === userKey && r.clientId === clientId);
+      if (i >= 0) inMemoryEmailReminders.splice(i, 1);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// cron ลงทะเบียนครั้งเดียวตอนเริ่มเซิร์ฟเวอร์
+cron.schedule('* * * * *', async () => {
+  try {
+    const now = new Date();
+    const due = emailRemindersCollection
+      ? await emailRemindersCollection.find({ sent: false, dueAt: { $lte: now } }).toArray()
+      : inMemoryEmailReminders.filter(r => !r.sent && r.dueAt <= now);
+
+    for (const r of due) {
+      if (emailRemindersCollection) {
+        const upd = await emailRemindersCollection.updateOne(
+          { _id: r._id, sent: false }, { $set: { sent: true } });
+        if (upd.modifiedCount === 0) continue;
+      } else {
+        r.sent = true;
+      }
+      const pref = await getPrefFor(r.userKey);
+      if (!pref || !pref.enabled) continue;
+
+      await sendSecurityEmail({
+        to: pref.email,
+        subject: `[SSRU Chatbot] ถึงเวลาเตือนลงทะเบียน: ${r.title}`,
+        text: `ถึงเวลาเตือนลงทะเบียน: ${r.title}\nตรวจสอบที่ https://reg.ssru.ac.th`,
+        html: notifEmailHtml('ถึงเวลาเตือนลงทะเบียน', r.title)
+      }).catch(e => console.error('Reminder mail error:', e.message));
+    }
+  } catch (err) {
+    console.error('Reminder cron error:', err.message);
+  }
+});
+
+// ===== Registration Notifications Endpoint (เดิม + ส่งเมลประกาศ) =====
 app.get('/api/notifications/registration', async (req, res) => {
   try {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const simulateOpen = req.query.simulate === 'open';
     const liveData = await fetchLiveSSRUData(forceRefresh);
     const notifications = buildRegistrationNotifications(liveData, simulateOpen);
+
+    if (!simulateOpen) {
+      notifications
+        .filter(n => n.type === 'live_announcement')
+        .forEach(n => emailAnnouncementOnce(n));
+    }
 
     res.json({
       success: true,
@@ -1198,7 +1370,7 @@ function safeEvalArithmetic(expr) {
         opStack.length > 0 &&
         opStack[opStack.length - 1] in precedence &&
         ((!rightAssoc[token] && precedence[token] <= precedence[opStack[opStack.length - 1]]) ||
-         (rightAssoc[token] && precedence[token] < precedence[opStack[opStack.length - 1]]))
+          (rightAssoc[token] && precedence[token] < precedence[opStack[opStack.length - 1]]))
       ) {
         outputQueue.push(opStack.pop());
       }
@@ -1260,7 +1432,7 @@ function evaluateMathAndTuition(query, lang = 'th') {
   // 1. Tuition Installment / Deferment Breakdown
   const installmentRegexTh = /(?:ค่าเทอม|ค่าธรรมเนียม|ยอดเงิน|เงิน)?\s*([0-9,]+(?:\.[0-9]+)?)\s*(?:บาท)?\s*(?:แบ่ง|ผ่อน|จ่าย|ขอผ่อนผัน|แบ่งจ่าย|หาร)\s*([0-9]+)\s*งวด/i;
   const installmentRegexEn = /(?:tuition|fee|amount)?\s*([0-9,]+(?:\.[0-9]+)?)\s*(?:baht|thb)?\s*(?:in|into|for|divide by|over)?\s*([0-9]+)\s*(?:installments|terms|parts)/i;
-  
+
   let match = clean.match(installmentRegexTh) || clean.match(installmentRegexEn);
   if (match) {
     const total = parseFloat(match[1].replace(/,/g, ''));
@@ -1285,7 +1457,7 @@ function evaluateMathAndTuition(query, lang = 'th') {
   // 2. Tuition Credit Calculation (จำนวนหน่วยกิต x ราคา + ค่าบำรุง)
   const creditRegexTh = /([0-9]+)\s*หน่วยกิต(?:\s*(?:หน่วยกิตละ|ละ)\s*([0-9,]+(?:\.[0-9]+)?)\s*(?:บาท)?)?(?:\s*(?:รวม|บวก|และ)?(?:\s*(?:ค่าบำรุง(?:การศึกษา)?|ค่าธรรมเนียม))?\s*([0-9,]+(?:\.[0-9]+)?))?/i;
   const creditRegexEn = /([0-9]+)\s*credits?(?:\s*(?:at|@)\s*([0-9,]+(?:\.[0-9]+)?)\s*(?:baht)?)?(?:\s*(?:\+|plus|fee|maintenance)\s*([0-9,]+(?:\.[0-9]+)?))?/i;
-  
+
   match = clean.match(creditRegexTh) || clean.match(creditRegexEn);
   if (match) {
     const credits = parseInt(match[1], 10);
@@ -1425,15 +1597,46 @@ function evaluateMathAndTuition(query, lang = 'th') {
   return null;
 }
 
+// Combined AI Status Endpoint (Cloud AI + Local Ollama)
+app.get('/api/ai/status', async (req, res) => {
+  const [ollama, cloud] = await Promise.all([
+    listOllamaModels(),
+    Promise.resolve(getAvailableCloudEngines())
+  ]);
+  res.json({ cloud, ollama });
+});
+
 // Ollama Models Discovery Endpoint
 app.get('/api/ollama/models', async (req, res) => {
   const result = await listOllamaModels();
   res.json(result);
 });
 
-// Chat API Endpoint with Real-Time Live RAG, Ollama & Multimodal Image OCR Integration
+// Chat API Endpoint with Real-Time Live RAG, Cloud AI (Gemini/Groq/OpenRouter), Ollama & Multimodal Image OCR Integration
+function sanitizeAiReply(text) {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(/ขออภัย(?:ที่|ใน|สำหรับ|กับ)?(?:เกิด)?ความสับสน(?:ด้วย)?(?:ค่ะ|ครับ|นะคะ|นะครับ)?[\s,!.:-]*/gi, '')
+    .replace(/(?:(?:I\s+)?apologi[sz]e|(?:I'm\s+)?sorry)\s+for\s+(?:the|any)\s+confusion[\s,!.:-]*/gi, '')
+    .replace(/(?:^|\n)\s*(?:แต่)?ข้อมูล(?:เกี่ยวกับ)?[^\n]{0,160}?(?:ไม่อยู่ใน|ไม่มีใน|ไม่ได้อยู่ใน|ไม่พบใน)(?:เว็บไซต์|เว็บ|ข้อมูล)[^\n]{0,160}?(?:ที่(?:คุณ)?ให้มา|reg\.ssru\.ac\.th(?!\]\()\)?(?:\s*ที่(?:คุณ)?ให้มา)?)\s*(?:ค่ะ|ครับ|นะคะ|นะครับ)?[\s.!?]*/gi, (m) => (m.startsWith('\n') ? '\n' : ''))
+    .replace(/(?:^|\n)\s*(?:However,?\s*)?(?:the\s+)?information\s+(?:about|regarding)[^\n]{0,140}?(?:is\s+not\s+(?:in|on|available\s+on)|not\s+found\s+(?:in|on))[^\n]{0,140}?(?:website(?:\s+provided)?|provided|reg\.ssru\.ac\.th(?!\]\()\)?)[\s.!?]*/gi, (m) => (m.startsWith('\n') ? '\n' : ''))
+    // Remove specific semester/term numbers (e.g., ภาคเรียนที่ 2, เทอม 1, Semester 2)
+    .replace(/(ภาคเรียน|ภาคการศึกษา|เทอม)\s*(?:ที่)?\s*[123](?:\s*\/\s*\d{2,4})?/g, '$1')
+    .replace(/\b(?:Semester|Term)\s*(?:No\.?\s*)?[123](?:\s*\/\s*\d{2,4})?\s+(?=(?:Course|Registration|Exam|Examination))/gi, '')
+    .replace(/\b(?:Semester|Term)\s*(?:No\.?\s*)?[123](?:\s*\/\s*\d{2,4})?\b/gi, 'the semester')
+    .replace(/\bthe\s+the\s+semester\b/gi, 'the semester')
+    // Remove midterm / final qualifiers on exam schedules
+    .replace(/(ตารางสอบ|ห้องสอบ|การสอบ|สอบ)\s*(?:กลางภาค\s*(?:\/|และ|หรือ)?\s*ปลายภาค|กลางภาค|ปลายภาค)/g, '$1')
+    .replace(/(?:กลางภาค\s*(?:\/|และ|หรือ)?\s*ปลายภาค|กลางภาค|ปลายภาค)/g, '')
+    .replace(/\b(?:midterm\s*(?:\/|and|or)\s*final|midterm|final)\s+(examination|exam|test)s?\b/gi, (m, noun) => (m.toLowerCase().endsWith('s') ? `${noun}s` : noun))
+    .replace(/\b(?:midterm\s*(?:\/|and|or)\s*final|midterm)\b/gi, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 app.post('/api/chat', async (req, res) => {
-  const { message, imageDataUrl, history, language, provider, ollamaModel } = req.body || {};
+  const { message, imageDataUrl, history, language, provider, ollamaModel, cloudModel } = req.body || {};
 
   const cleanMsg = typeof message === 'string' ? message.trim() : '';
   const hasImage = typeof imageDataUrl === 'string' && imageDataUrl.trim().startsWith('data:image/');
@@ -1444,6 +1647,16 @@ app.post('/api/chat', async (req, res) => {
 
   const isEn = language === 'en' || (cleanMsg && /^[A-Za-z0-9\s\.,\?!'-]+$/.test(cleanMsg));
 
+  // Pre-check inappropriate / dangerous / NSFW text before calling any model
+  if (!hasImage && isUnsafeImageTextOrQuestion(cleanMsg)) {
+    return res.json({
+      reply: getUnsafeImageRefusalReply(isEn),
+      source: 'safety_filter',
+      blocked: true,
+      isRealtime: false
+    });
+  }
+
   // 0. If user attached an image, run Vision / OCR + Summarization
   if (hasImage) {
     const analysis = await analyzeImageAndSummarize({
@@ -1452,16 +1665,18 @@ app.post('/api/chat', async (req, res) => {
       language: isEn ? 'en' : 'th',
       aiClient,
       provider,
-      ollamaModel
+      ollamaModel,
+      cloudModel
     });
     if (!analysis.ok) {
       return res.status(analysis.status || 400).json({ error: analysis.error });
     }
     return res.json({
-      reply: analysis.reply,
+      reply: sanitizeAiReply(analysis.reply) || analysis.reply,
       extractedText: analysis.extractedText || '',
       source: analysis.source,
       model: analysis.model || '',
+      blocked: Boolean(analysis.blocked),
       isRealtime: false
     });
   }
@@ -1469,12 +1684,20 @@ app.post('/api/chat', async (req, res) => {
   // Check if message is a direct request to translate
   if (cleanMsg.startsWith('แปล:') || cleanMsg.startsWith('translate:') || cleanMsg.startsWith('แปลภาษา')) {
     const textToTranslate = cleanMsg.replace(/^(แปล:|translate:|แปลภาษา|แปลเป็นภาษาอังกฤษ:?\s*)/i, '').trim();
-    const translated = aiClient && process.env.GEMINI_API_KEY
-      ? (await aiClient.models.generateContent({
-          model: 'gemini-3.8-flash',
-          contents: [{ role: 'user', parts: [{ text: `Translate into English:\n\n${textToTranslate}` }] }]
-        })).text.trim()
-      : localTranslateFallback(textToTranslate, 'en');
+    let translated = '';
+    if (aiClient && process.env.GEMINI_API_KEY) {
+      try {
+        const gTrans = await generateGeminiWithFallback({
+          aiClient,
+          contents: [{ role: 'user', parts: [{ text: `Translate into English:\n\n${textToTranslate}` }] }],
+          allowSearch: false
+        });
+        translated = gTrans.text;
+      } catch (e) { }
+    }
+    if (!translated) {
+      translated = localTranslateFallback(textToTranslate, 'en');
+    }
 
     return res.json({
       reply: `🇬🇧 **English Translation / ผลการแปลภาษา:**\n\n${translated}`,
@@ -1507,78 +1730,209 @@ app.post('/api/chat', async (req, res) => {
     return `[หัวข้อ: ${d.title}]\n${d.content}\n(อ้างอิง: ${d.source})`;
   }).join('\n\n');
 
+  const safetyPromptTextRule = isEn
+    ? `SAFETY RULE: If the user sends inappropriate, pornographic/NSFW, abusive, illegal, violent, self-harm, or dangerous content, DO NOT answer the request — reply ONLY with ${UNSAFE_CONTENT_TOKEN}.`
+    : `กฎความปลอดภัย: หากผู้ใช้ส่งข้อมูลหรือคำถามที่ไม่เหมาะสม ลามกอนาจาร หยาบคายรุนแรง ผิดกฎหมาย ทำร้ายตัวเอง หรือเป็นอันตราย ห้ามตอบคำถามนั้น ให้ตอบกลับเฉพาะคำว่า ${UNSAFE_CONTENT_TOKEN} เท่านั้น`;
+
   const systemInstruction = isEn
     ? `You are SSRU Chatbot, the official intelligent assistant for Suan Sunandha Rajabhat University (SSRU).
+${safetyPromptTextRule}
 CRITICAL: You must answer strictly and entirely in natural, fluent ENGLISH. Do NOT output Thai language in your response.
 Base your answer accurately on the official SSRU Office of the Registrar information from reg.ssru.ac.th provided below.
 If the student asks for numeric calculations (such as tuition fee breakdown, credit fees, installment deferment, scholarships, or general math), calculate accurately step-by-step, showing the formula and final answer with appropriate units.
+NEVER mention a specific semester or term number (such as Semester 1, Semester 2, Term 1, Term 2); refer to it generally as "the semester" or "course registration".
+When answering about exams or exam schedules, NEVER mention "midterm" or "final" (or "midterm/final"); refer to it simply as "the exam schedule" or "examinations".
+NEVER say that information is not on the website or missing from the provided link/context; answer directly and naturally with helpful guidance.
 Be polite, professional, concise, and helpful to university students.`
     : `คุณคือ SSRU Chatbot ผู้ช่วยอัจฉริยะประจำมหาวิทยาลัยราชภัฏสวนสุนันทา (Suan Sunandha Rajabhat University).
-ตอบคำถามนักศึกษาโดยอิงข้อมูลจริงจากฝ่ายทะเบียนและประมวลผล reg.ssru.ac.th (ลิงก์: https://share.google/o9BnGzbQACRVfvE4n) เป็นหลัก.
+${safetyPromptTextRule}
+ตอบคำถามนักศึกษาโดยอิงข้อมูลจริงจากฝ่ายทะเบียนและประมวลผล https://reg.ssru.ac.th เป็นหลัก.
 หากนักศึกษาถามคำนวณตัวเลข (เช่น ค่าเทอม, ค่าหน่วยกิต, การแบ่งจ่ายผ่อนผัน, ทุนการศึกษา หรือการคำนวณตัวเลขทั่วไป) ให้คำนวณอย่างถูกต้อง แสดงวิธีคิดเป็นลำดับขั้นตอน พร้อมระบุผลลัพธ์และหน่วยให้ชัดเจน.
-ตอบคำถามอย่างถูกต้อง สุภาพ ชัดเจน และเป็นกันเอง.`;
+ห้ามระบุหมายเลขภาคเรียนหรือเทอมที่เท่าไรเด็ดขาด (เช่น ห้ามระบุ ภาคเรียนที่ 1, ภาคเรียนที่ 2, เทอม 1, เทอม 2) ให้ใช้คำว่า "ภาคเรียน" หรือ "การลงทะเบียนเรียน" แทน.
+สำหรับเรื่องตารางสอบและการสอบ ห้ามระบุคำว่า "กลางภาค" หรือ "ปลายภาค" (และห้ามระบุ "กลางภาค/ปลายภาค") ให้ใช้คำว่า "ตารางสอบ" หรือ "การสอบ" แทน.
+ห้ามพูดว่าข้อมูลไม่อยู่ในเว็บไซต์หรือไม่มีข้อมูลในเว็บไซต์/ข้อมูลที่ให้มา ให้ตอบคำแนะนำและขั้นตอนอย่างเป็นธรรมชาติและตรงประเด็นทันที.
+ตอบคำถามอย่างถูกต้อง สุภาพ ชัดเจน และเป็นกันเอง ห้ามใช้คำว่า "ขออภัยที่ความสับสน" หรือ "ขออภัยในความสับสน" ในคำตอบ.`;
 
-  // 2A. Try Ollama Local AI if selected by the user
+  // Shared helper: build smart SSRU-grounded or general system prompt based on RAG score
+  function buildSmartSystemPrompt(relevantDocs) {
+    if (relevantDocs.length > 0) {
+      const relevantText = relevantDocs.map(d =>
+        isEn
+          ? `[Topic: ${d.titleEn || d.title}]\n${d.contentEn || d.content}\n(Reference: ${d.source})`
+          : `[หัวข้อ: ${d.title}]\n${d.content}\n(อ้างอิง: ${d.source})`
+      ).join('\n\n');
+      return isEn
+        ? `${systemInstruction}\n\nRelevant SSRU Reference Information:\n${relevantText}\n\n${liveNewsText}\nAnswer the user's exact question directly and concisely. NEVER mention a semester/term number, NEVER mention "midterm" or "final" when talking about exam schedules, NEVER say details are missing from the website, and NEVER include phrases like "Sorry for the confusion" or "I apologize for the confusion".`
+        : `${systemInstruction}\n\nข้อมูล SSRU ที่เกี่ยวข้อง:\n${relevantText}\n\n${liveNewsText}\nตอบคำถามผู้ใช้ให้ตรงประเด็น กระชับ และถูกต้อง ห้ามระบุเทอม/ภาคเรียนที่เท่าไร ห้ามระบุคำว่ากลางภาคหรือปลายภาคในเรื่องตารางสอบ ห้ามบอกว่าข้อมูลไม่อยู่ในเว็บไซต์ reg.ssru.ac.th ที่ให้มา และห้ามขึ้นต้นหรือมีคำว่า "ขออภัยที่ความสับสน" หรือ "ขออภัยในความสับสน"`;
+    }
+    return isEn
+      ? `${safetyPromptTextRule}\nYou are a helpful, accurate AI assistant inside SSRU Chatbot. Answer the user's question directly and clearly in English. Only mention SSRU university rules if the user actually asks about SSRU. NEVER mention a semester/term number, NEVER mention "midterm" or "final" for exam schedules, NEVER say details are missing from any website, and NEVER include phrases like "Sorry for the confusion" or "I apologize for the confusion".`
+      : `${safetyPromptTextRule}\nคุณคือผู้ช่วย AI อัจฉริยะใน SSRU Chatbot กรุณาตอบคำถามของผู้ใช้ให้ตรงประเด็น ชัดเจน และถูกต้องตามสิ่งที่ผู้ใช้ถามเป็นภาษาไทย (ไม่ต้องยกเรื่องลงทะเบียนหรือเว็บไซต์มหาวิทยาลัยมาตอบหากผู้ใช้ไม่ได้ถามเรื่องมหาวิทยาลัย ห้ามระบุเทอม/ภาคเรียนที่เท่าไร ห้ามระบุคำว่ากลางภาคหรือปลายภาคในเรื่องตารางสอบ ห้ามบอกว่าข้อมูลไม่อยู่ในเว็บไซต์ที่ให้มา และห้ามใช้คำว่า "ขออภัยที่ความสับสน" หรือ "ขออภัยในความสับสน" ในคำตอบ)`;
+  }
+
+  const relevantDocs = ragDocs.filter(d => (d.score || 0) >= 3);
+  const smartSystemPrompt = buildSmartSystemPrompt(relevantDocs);
+
+  // 2A. Try Ollama Local AI if explicitly selected by the user
   if (provider === 'ollama' && ollamaModel) {
     try {
-      const ollamaSystem = isEn
-        ? `${systemInstruction}\n\nSSRU Reference Information:\n${ragContextText}\n\n${liveNewsText}`
-        : `${systemInstruction}\n\nข้อมูล RAG อ้างอิงปัจจุบัน (จาก reg.ssru.ac.th):\n${ragContextText}\n\n${liveNewsText}`;
-
       const ollamaResult = await chatWithOllama({
         model: ollamaModel,
         message: cleanMsg,
-        systemInstruction: ollamaSystem,
+        systemInstruction: smartSystemPrompt,
         history
       });
 
+      if (isModelSafetyRefusal(ollamaResult.reply)) {
+        return res.json({
+          reply: getUnsafeImageRefusalReply(isEn),
+          source: 'safety_filter',
+          blocked: true,
+          isRealtime: false
+        });
+      }
+
       return res.json({
-        reply: ollamaResult.reply,
+        reply: sanitizeAiReply(ollamaResult.reply) || ollamaResult.reply,
         source: 'ollama',
         model: ollamaResult.model,
-        isRealtime: true,
+        isRealtime: relevantDocs.length > 0,
         lastSynced: ragContext.lastSynced,
-        ragSources: ragDocs.map(d => ({ title: isEn ? (d.titleEn || d.title) : d.title, url: d.source }))
+        ragSources: relevantDocs.map(d => ({ title: isEn ? (d.titleEn || d.title) : d.title, url: d.source }))
       });
     } catch (ollamaErr) {
+      if (isSafetyPolicyError(ollamaErr)) {
+        return res.json({
+          reply: getUnsafeImageRefusalReply(isEn),
+          source: 'safety_filter',
+          blocked: true,
+          isRealtime: false
+        });
+      }
       console.error(`Ollama (${ollamaModel}) Error, falling back:`, ollamaErr.message);
     }
   }
 
-  // 2B. Try Gemini AI with Live Grounding if API key is configured
+  // 2B. Try Public Cloud AI (Groq / OpenRouter) if explicitly selected
+  if (provider === 'groq' || provider === 'openrouter') {
+    try {
+      const cloudRes = await chatWithCloudProvider({
+        provider,
+        model: cloudModel,
+        message: cleanMsg,
+        systemInstruction: smartSystemPrompt,
+        history
+      });
+      if (isModelSafetyRefusal(cloudRes.reply)) {
+        return res.json({
+          reply: getUnsafeImageRefusalReply(isEn),
+          source: 'safety_filter',
+          blocked: true,
+          isRealtime: false
+        });
+      }
+      return res.json({
+        reply: sanitizeAiReply(cloudRes.reply) || cloudRes.reply,
+        source: cloudRes.provider,
+        model: cloudRes.model,
+        isRealtime: relevantDocs.length > 0,
+        lastSynced: ragContext.lastSynced,
+        ragSources: relevantDocs.map(d => ({ title: isEn ? (d.titleEn || d.title) : d.title, url: d.source }))
+      });
+    } catch (cloudErr) {
+      if (isSafetyPolicyError(cloudErr)) {
+        return res.json({
+          reply: getUnsafeImageRefusalReply(isEn),
+          source: 'safety_filter',
+          blocked: true,
+          isRealtime: false
+        });
+      }
+      console.error(`Cloud AI (${provider}) Error, falling back:`, cloudErr.message);
+    }
+  }
+
+  // 2C. In Auto mode (or fallback), try Gemini -> Groq -> OpenRouter
   if (aiClient && process.env.GEMINI_API_KEY) {
     try {
       const promptUserText = isEn
-        ? `${systemInstruction}\n\nSSRU Reference Information:\n${ragContextText}\n\n${liveNewsText}\n\nStudent question: "${cleanMsg}"\n\nPlease answer thoroughly in English:`
-        : `${systemInstruction}\n\nข้อมูล RAG อ้างอิงปัจจุบัน (จาก reg.ssru.ac.th):\n${ragContextText}\n\n${liveNewsText}\n\nคำถามจากนักศึกษา: ${cleanMsg}`;
+        ? `${smartSystemPrompt}\n\nStudent question: "${cleanMsg}"\n\nPlease answer thoroughly in English:`
+        : `${smartSystemPrompt}\n\nคำถามจากผู้ใช้: ${cleanMsg}`;
 
-      const response = await aiClient.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: promptUserText
-              }
-            ]
-          }
-        ],
-        config: {
-          tools: [{ googleSearch: {} }] // Enable Live Google Search Grounding for real-time web info
-        }
+      const gRes = await generateGeminiWithFallback({
+        aiClient,
+        contents: [{ role: 'user', parts: [{ text: promptUserText }] }],
+        allowSearch: true,
+        strictSafety: true
       });
 
-      const replyText = response.text || (ragDocs.length > 0 ? (isEn ? (ragDocs[0].contentEn || ragDocs[0].content) : ragDocs[0].content) : (isEn ? 'I am happy to assist you with Suan Sunandha Rajabhat University (SSRU) inquiries.' : 'ยินดีให้คำแนะนำเกี่ยวกับ SSRU ค่ะ'));
+      if (isModelSafetyRefusal(gRes.text)) {
+        return res.json({
+          reply: getUnsafeImageRefusalReply(isEn),
+          source: 'safety_filter',
+          blocked: true,
+          isRealtime: false
+        });
+      }
+
+      const replyText = sanitizeAiReply(gRes.text) || (ragDocs.length > 0 ? (isEn ? (ragDocs[0].contentEn || ragDocs[0].content) : ragDocs[0].content) : (isEn ? 'I am happy to assist you.' : 'ยินดีให้คำแนะนำค่ะ'));
       return res.json({
         reply: replyText,
         source: 'gemini_realtime_rag',
-        isRealtime: true,
+        model: gRes.model,
+        isRealtime: relevantDocs.length > 0,
         lastSynced: ragContext.lastSynced,
-        ragSources: ragDocs.map(d => ({ title: isEn ? (d.titleEn || d.title) : d.title, url: d.source }))
+        ragSources: relevantDocs.map(d => ({ title: isEn ? (d.titleEn || d.title) : d.title, url: d.source }))
       });
     } catch (err) {
-      console.error('Gemini API Error, falling back to local real-time RAG context:', err.message);
+      if (isSafetyPolicyError(err)) {
+        return res.json({
+          reply: getUnsafeImageRefusalReply(isEn),
+          source: 'safety_filter',
+          blocked: true,
+          isRealtime: false
+        });
+      }
+      console.error('Gemini API Error, falling back:', err.message);
+    }
+  }
+
+  const cloudEngines = getAvailableCloudEngines();
+  const autoCloudProvider = cloudEngines.groq ? 'groq' : (cloudEngines.openrouter ? 'openrouter' : '');
+  if (autoCloudProvider) {
+    try {
+      const cloudRes = await chatWithCloudProvider({
+        provider: autoCloudProvider,
+        message: cleanMsg,
+        systemInstruction: smartSystemPrompt,
+        history
+      });
+      if (isModelSafetyRefusal(cloudRes.reply)) {
+        return res.json({
+          reply: getUnsafeImageRefusalReply(isEn),
+          source: 'safety_filter',
+          blocked: true,
+          isRealtime: false
+        });
+      }
+      return res.json({
+        reply: sanitizeAiReply(cloudRes.reply) || cloudRes.reply,
+        source: cloudRes.provider,
+        model: cloudRes.model,
+        isRealtime: relevantDocs.length > 0,
+        lastSynced: ragContext.lastSynced,
+        ragSources: relevantDocs.map(d => ({ title: isEn ? (d.titleEn || d.title) : d.title, url: d.source }))
+      });
+    } catch (autoCloudErr) {
+      if (isSafetyPolicyError(autoCloudErr)) {
+        return res.json({
+          reply: getUnsafeImageRefusalReply(isEn),
+          source: 'safety_filter',
+          blocked: true,
+          isRealtime: false
+        });
+      }
+      console.error(`Auto Cloud AI (${autoCloudProvider}) Error, falling back to local RAG:`, autoCloudErr.message);
     }
   }
 
@@ -1592,11 +1946,11 @@ Be polite, professional, concise, and helpful to university students.`
         : `\n\n📌 ประกาศสดล่าสุดจาก reg.ssru.ac.th:\n- ${ragContext.liveNews[0]}`;
     }
     replyContent += isEn
-      ? `\n\n📌 Live reference from SSRU Office of the Registrar: https://reg.ssru.ac.th (Shortcut: https://share.google/o9BnGzbQACRVfvE4n)`
-      : `\n\n📌 ข้อมูลอ้างอิงสดจากฝ่ายทะเบียนและประมวลผล SSRU: https://reg.ssru.ac.th (ทางลัด: https://share.google/o9BnGzbQACRVfvE4n)`;
+      ? `\n\n📌 Live reference from SSRU Office of the Registrar: https://reg.ssru.ac.th`
+      : `\n\n📌 ข้อมูลอ้างอิงสดจากฝ่ายทะเบียนและประมวลผล SSRU: https://reg.ssru.ac.th`;
 
     return res.json({
-      reply: replyContent,
+      reply: sanitizeAiReply(replyContent) || replyContent,
       source: 'local_realtime_rag',
       isRealtime: true,
       lastSynced: ragContext.lastSynced,
@@ -1625,8 +1979,8 @@ Be polite, professional, concise, and helpful to university students.`
 
   // Default helpful response
   const defaultText = isEn
-    ? `Thank you for your question. Regarding "${cleanMsg}", you can check the latest announcements and details on the SSRU Office of the Registrar website at https://reg.ssru.ac.th (Shortcut: https://share.google/o9BnGzbQACRVfvE4n).`
-    : `ขอบคุณสำหรับคำถามนะคะ สำหรับเรื่อง "${cleanMsg}" สามารถตรวจสอบรายละเอียดและประกาศอัพเดตล่าสุดได้ที่เว็บไซต์ฝ่ายทะเบียนและประมวลผล มหาวิทยาลัยราชภัฏสวนสุนันทา reg.ssru.ac.th (ทางลัด: https://share.google/o9BnGzbQACRVfvE4n) ค่ะ`;
+    ? `Thank you for your question. Regarding "${cleanMsg}", you can check the latest announcements and details on the SSRU Office of the Registrar website at https://reg.ssru.ac.th.`
+    : `ขอบคุณสำหรับคำถามนะคะ สำหรับเรื่อง "${cleanMsg}" สามารถตรวจสอบรายละเอียดและประกาศอัพเดตล่าสุดได้ที่เว็บไซต์ฝ่ายทะเบียนและประมวลผล มหาวิทยาลัยราชภัฏสวนสุนันทา https://reg.ssru.ac.th ค่ะ`;
   res.json({
     reply: defaultText,
     source: 'default_realtime_rag',
@@ -1638,5 +1992,5 @@ Be polite, professional, concise, and helpful to university students.`
 app.listen(PORT, async () => {
   await initMongoDB();
   console.log(`🚀 SSRU Chatbot Server running on http://localhost:${PORT}`);
-  console.log(`⚡ Real-Time RAG Enabled (Target: https://reg.ssru.ac.th / https://share.google/o9BnGzbQACRVfvE4n)`);
+  console.log(`⚡ Real-Time RAG Enabled (Target: https://reg.ssru.ac.th)`);
 });
