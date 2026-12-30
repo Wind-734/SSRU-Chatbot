@@ -91,6 +91,24 @@ async function initMongoDB() {
   }
 }
 
+let mongoInitPromise = null;
+
+function ensureMongoConnected() {
+  if (!mongoInitPromise) {
+    mongoInitPromise = initMongoDB().then(() => {
+      if (!usersCollection && process.env.MONGODB_URI && process.env.MONGODB_URI.includes('@')) {
+        mongoInitPromise = null;
+      }
+    });
+  }
+  return mongoInitPromise;
+}
+
+app.use('/api', async (req, res, next) => {
+  await ensureMongoConnected();
+  next();
+});
+
 // Warm up live scraper on server startup
 fetchLiveSSRUData().catch(err => console.log('Live scraper startup notice:', err.message));
 
@@ -2114,7 +2132,7 @@ ${safetyPromptTextRule}
 
 if (process.env.VERCEL !== '1') {
   app.listen(PORT, async () => {
-    await initMongoDB();
+    await ensureMongoConnected();
     console.log(`🚀 SSRU Chatbot Server running on http://localhost:${PORT}`);
     console.log(`⚡ Real-Time RAG Enabled (Target: https://reg.ssru.ac.th)`);
   });
