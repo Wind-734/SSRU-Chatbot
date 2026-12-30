@@ -2112,8 +2112,12 @@ ${safetyPromptTextRule}
   });
 });
 
-app.listen(PORT, async () => {
-  await initMongoDB();
-  console.log(`🚀 SSRU Chatbot Server running on http://localhost:${PORT}`);
-  console.log(`⚡ Real-Time RAG Enabled (Target: https://reg.ssru.ac.th)`);
-});
+if (process.env.VERCEL !== '1') {
+  app.listen(PORT, async () => {
+    await initMongoDB();
+    console.log(`🚀 SSRU Chatbot Server running on http://localhost:${PORT}`);
+    console.log(`⚡ Real-Time RAG Enabled (Target: https://reg.ssru.ac.th)`);
+  });
+}
+
+module.exports = app;
