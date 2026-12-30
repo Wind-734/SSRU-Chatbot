@@ -1055,14 +1055,39 @@ function buildRegistrationNotifications(liveData, simulateOpen = false) {
 const escHtml = s => String(s).replace(/[&<>"']/g,
   c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function notifEmailHtml(title, message) {
+function notifEmailHtml(title, message, sourceUrl = 'https://reg.ssru.ac.th') {
+  const safeUrl = /^https?:\/\//i.test(String(sourceUrl || '')) ? sourceUrl : 'https://reg.ssru.ac.th';
   return `
     <div style="font-family: sans-serif; max-width: 520px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
       <h2 style="color: #FF4B8B; margin-top: 0;">SSRU Chatbot - ${escHtml(title)}</h2>
-      <p>${escHtml(message)}</p>
-      <p><a href="https://reg.ssru.ac.th">เปิด reg.ssru.ac.th</a></p>
-      <hr><small style="color:#64748b;">ปิดรับอีเมลได้ที่แผงแจ้งเตือนในหน้า SSRU Chatbot</small>
+      <p style="line-height: 1.6; color: #1e293b;">${escHtml(message)}</p>
+      <p><a href="${escHtml(safeUrl)}" style="color: #FF4B8B; font-weight: 600;">เปิด ${escHtml(safeUrl.replace(/^https?:\/\//i, ''))}</a></p>
+      <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;">
+      <small style="color:#64748b;">ปิดรับอีเมลได้ที่แผงแจ้งเตือนในหน้า SSRU Chatbot</small>
     </div>`;
+}
+
+const inMemoryEmailSendLog = new Map(); // `${userKey}:${title}` -> timestamp
+
+function shouldSkipDuplicateEmail(userKey, title, windowMs = 10000) {
+  const key = `${userKey}:${String(title || '').trim()}`;
+  const now = Date.now();
+  const prev = inMemoryEmailSendLog.get(key) || 0;
+  if (now - prev < windowMs) return true;
+  inMemoryEmailSendLog.set(key, now);
+  return false;
+}
+
+async function deliverReminderEmail(r) {
+  const pref = await getPrefFor(r.userKey);
+  if (!pref || !pref.enabled || !pref.email) return { sent: false, skipped: true };
+  await sendSecurityEmail({
+    to: pref.email,
+    subject: `[SSRU Chatbot] ถึงเวลาเตือนลงทะเบียน: ${r.title}`,
+    text: `ถึงเวลาเตือนลงทะเบียน: ${r.title}\nตรวจสอบที่ https://reg.ssru.ac.th`,
+    html: notifEmailHtml('ถึงเวลาเตือนลงทะเบียน', r.title)
+  });
+  return { sent: true };
 }
 
 async function getEnabledEmailPrefs() {
@@ -1086,12 +1111,14 @@ async function emailAnnouncementOnce(n) {
       inMemoryAnnounced.add(n.id);
     }
     const prefs = await getEnabledEmailPrefs();
+    const targetUrl = n.sourceUrl || 'https://reg.ssru.ac.th';
     for (const p of prefs) {
+      if (!p || !p.email) continue;
       await sendSecurityEmail({
         to: p.email,
         subject: `[SSRU Chatbot] ${n.title}`,
-        text: `${n.title}\n${n.message}\nhttps://reg.ssru.ac.th`,
-        html: notifEmailHtml(n.title, n.message)
+        text: `${n.title}\n${n.message}\n${targetUrl}`,
+        html: notifEmailHtml(n.title, n.message, targetUrl)
       }).catch(e => console.error('Announce mail error:', e.message));
     }
   } catch (err) {
@@ -1100,6 +1127,21 @@ async function emailAnnouncementOnce(n) {
 }
 
 // ===== Email notification endpoints =====
+app.get('/api/notifications/email-settings/:userKey', async (req, res) => {
+  const cleanKey = String(req.params.userKey || '').trim().toLowerCase();
+  if (!cleanKey) return res.status(400).json({ error: 'invalid' });
+  try {
+    const pref = await getPrefFor(cleanKey);
+    res.json({
+      ok: true,
+      email: pref ? (pref.email || '') : '',
+      enabled: pref ? Boolean(pref.enabled) : false
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.put('/api/notifications/email-settings', async (req, res) => {
   const { userKey, email, enabled } = req.body || {};
   const cleanKey = String(userKey || '').trim().toLowerCase();
@@ -1114,9 +1156,65 @@ app.put('/api/notifications/email-settings', async (req, res) => {
     } else {
       inMemoryEmailPrefs.set(cleanKey, doc);
     }
-    res.json({ ok: true });
+    res.json({ ok: true, email: cleanEmail, enabled: !!enabled });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/notifications/email-test', async (req, res) => {
+  const { userKey, email } = req.body || {};
+  const cleanKey = String(userKey || '').trim().toLowerCase();
+  let targetEmail = String(email || '').trim().toLowerCase();
+  if (!targetEmail && cleanKey) {
+    const pref = await getPrefFor(cleanKey);
+    targetEmail = pref ? (pref.email || '') : '';
+  }
+  if (!/^\S+@\S+\.\S+$/.test(targetEmail)) {
+    return res.status(400).json({ ok: false, error: 'กรุณากรอกอีเมลให้ถูกต้องก่อนทดสอบ' });
+  }
+  try {
+    const title = 'ทดสอบการแจ้งเตือนทางอีเมล';
+    const message = 'ระบบส่งการแจ้งเตือนจาก SSRU Chatbot เข้าอีเมลของคุณพร้อมใช้งานแล้ว';
+    await sendSecurityEmail({
+      to: targetEmail,
+      subject: `[SSRU Chatbot] ${title}`,
+      text: `${title}\n${message}\nhttps://reg.ssru.ac.th`,
+      html: notifEmailHtml(title, message)
+    });
+    res.json({ ok: true, email: targetEmail });
+  } catch (err) {
+    console.error('Test email error:', err.message);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/notifications/send-email', async (req, res) => {
+  const { userKey, title, message, sourceUrl } = req.body || {};
+  const cleanKey = String(userKey || '').trim().toLowerCase();
+  const cleanTitle = String(title || 'การแจ้งเตือนจาก SSRU Chatbot').trim().slice(0, 200);
+  const cleanMessage = String(message || '').trim().slice(0, 1000);
+  if (!cleanKey || !cleanTitle || !cleanMessage) {
+    return res.status(400).json({ ok: false, error: 'invalid' });
+  }
+  try {
+    const pref = await getPrefFor(cleanKey);
+    if (!pref || !pref.enabled || !pref.email) {
+      return res.json({ ok: false, skipped: true, reason: 'disabled_or_missing_email' });
+    }
+    if (shouldSkipDuplicateEmail(cleanKey, cleanTitle)) {
+      return res.json({ ok: false, skipped: true, reason: 'duplicate' });
+    }
+    await sendSecurityEmail({
+      to: pref.email,
+      subject: `[SSRU Chatbot] ${cleanTitle}`,
+      text: `${cleanTitle}\n${cleanMessage}\n${sourceUrl || 'https://reg.ssru.ac.th'}`,
+      html: notifEmailHtml(cleanTitle, cleanMessage, sourceUrl)
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Generic notification email error:', err.message);
+    res.status(500).json({ ok: false, error: err.message });
   }
 });
 
@@ -1127,9 +1225,10 @@ app.post('/api/notifications/email-reminders', async (req, res) => {
   if (!cleanKey || !clientId || !title || isNaN(due)) {
     return res.status(400).json({ error: 'invalid' });
   }
+  const isDueNow = due.getTime() <= Date.now();
   const doc = {
     userKey: cleanKey, clientId: String(clientId), title: String(title).slice(0, 200),
-    dueAt: due, sent: false
+    dueAt: due, sent: isDueNow
   };
   try {
     if (emailRemindersCollection) {
@@ -1139,7 +1238,10 @@ app.post('/api/notifications/email-reminders', async (req, res) => {
       const i = inMemoryEmailReminders.findIndex(r => r.userKey === cleanKey && r.clientId === doc.clientId);
       if (i >= 0) inMemoryEmailReminders[i] = doc; else inMemoryEmailReminders.push(doc);
     }
-    res.json({ ok: true });
+    if (isDueNow) {
+      deliverReminderEmail(doc).catch(e => console.error('Immediate reminder mail error:', e.message));
+    }
+    res.json({ ok: true, sentImmediately: isDueNow });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1161,7 +1263,7 @@ app.delete('/api/notifications/email-reminders/:userKey/:id', async (req, res) =
   }
 });
 
-// cron ลงทะเบียนครั้งเดียวตอนเริ่มเซิร์ฟเวอร์
+// cron ส่งอีเมลแจ้งเตือนตามเวลาที่ตั้งไว้ (ทุกนาที)
 cron.schedule('* * * * *', async () => {
   try {
     const now = new Date();
@@ -1177,33 +1279,54 @@ cron.schedule('* * * * *', async () => {
       } else {
         r.sent = true;
       }
-      const pref = await getPrefFor(r.userKey);
-      if (!pref || !pref.enabled) continue;
-
-      await sendSecurityEmail({
-        to: pref.email,
-        subject: `[SSRU Chatbot] ถึงเวลาเตือนลงทะเบียน: ${r.title}`,
-        text: `ถึงเวลาเตือนลงทะเบียน: ${r.title}\nตรวจสอบที่ https://reg.ssru.ac.th`,
-        html: notifEmailHtml('ถึงเวลาเตือนลงทะเบียน', r.title)
-      }).catch(e => console.error('Reminder mail error:', e.message));
+      await deliverReminderEmail(r).catch(e => console.error('Reminder mail error:', e.message));
     }
   } catch (err) {
     console.error('Reminder cron error:', err.message);
   }
 });
 
-// ===== Registration Notifications Endpoint (เดิม + ส่งเมลประกาศ) =====
+// cron ดึงประกาศสดจาก reg.ssru.ac.th อัตโนมัติทุก 10 นาที เพื่อส่งอีเมลแม้ไม่ได้เปิดหน้าเว็บ
+cron.schedule('*/10 * * * *', async () => {
+  try {
+    const prefs = await getEnabledEmailPrefs();
+    if (!prefs || prefs.length === 0) return;
+    const liveData = await fetchLiveSSRUData(true);
+    const notifications = buildRegistrationNotifications(liveData, false);
+    notifications
+      .filter(n => n.type === 'live_announcement' || n.type === 'registration_open')
+      .forEach(n => emailAnnouncementOnce(n));
+  } catch (err) {
+    console.error('Announcement cron error:', err.message);
+  }
+});
+
+// ===== Registration Notifications Endpoint (เดิม + ส่งเมลทุกประกาศสำคัญ) =====
 app.get('/api/notifications/registration', async (req, res) => {
   try {
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const simulateOpen = req.query.simulate === 'open';
+    const reqUserKey = String(req.query.userKey || '').trim().toLowerCase();
     const liveData = await fetchLiveSSRUData(forceRefresh);
     const notifications = buildRegistrationNotifications(liveData, simulateOpen);
 
     if (!simulateOpen) {
       notifications
-        .filter(n => n.type === 'live_announcement')
+        .filter(n => n.type === 'live_announcement' || n.type === 'registration_open')
         .forEach(n => emailAnnouncementOnce(n));
+    } else if (reqUserKey) {
+      const simItem = notifications.find(n => n.type === 'registration_open');
+      if (simItem) {
+        const pref = await getPrefFor(reqUserKey);
+        if (pref && pref.enabled && pref.email && !shouldSkipDuplicateEmail(reqUserKey, simItem.title)) {
+          sendSecurityEmail({
+            to: pref.email,
+            subject: `[SSRU Chatbot] ${simItem.title}`,
+            text: `${simItem.title}\n${simItem.message}\n${simItem.sourceUrl || 'https://reg.ssru.ac.th'}`,
+            html: notifEmailHtml(simItem.title, simItem.message, simItem.sourceUrl)
+          }).catch(e => console.error('Simulated alert mail error:', e.message));
+        }
+      }
     }
 
     res.json({

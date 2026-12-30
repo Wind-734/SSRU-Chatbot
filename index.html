@@ -420,6 +420,10 @@
             class="px-2.5 py-1.5 rounded-lg bg-slate-800 dark:bg-primary-pink text-white text-xs font-medium hover:opacity-90 cursor-pointer flex-shrink-0">
             บันทึก
           </button>
+          <button type="button" id="btn-test-email"
+            class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-primary-pink text-xs font-medium cursor-pointer flex-shrink-0">
+            ทดสอบ
+          </button>
         </div>
       </div>
       <!-- Custom Registration Reminder Form -->
@@ -509,11 +513,22 @@
             กำลังฟังเสียง... พูดได้เลย (กดปุ่มไมค์อีกครั้งเพื่อหยุด)
           </span>
         </div>
-        <button type="button" id="btn-stop-voice-bar"
-          class="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-[11px] font-medium cursor-pointer transition-colors flex-shrink-0"
-          data-i18n="voice_stop_btn">
-          หยุดฟัง
-        </button>
+        <div class="flex items-center gap-1.5 flex-shrink-0">
+          <div class="inline-flex rounded-lg bg-white/85 dark:bg-slate-800/90 border border-rose-200 dark:border-rose-800/60 p-0.5 text-[11px] font-semibold"
+            role="group" aria-label="Microphone language">
+            <button type="button" id="btn-mic-lang-th"
+              class="px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+              title="ฟังภาษาไทย (th-TH)">TH</button>
+            <button type="button" id="btn-mic-lang-en"
+              class="px-2 py-0.5 rounded-md cursor-pointer transition-colors"
+              title="ฟังภาษาอังกฤษ (en-US)">EN</button>
+          </div>
+          <button type="button" id="btn-stop-voice-bar"
+            class="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-[11px] font-medium cursor-pointer transition-colors flex-shrink-0"
+            data-i18n="voice_stop_btn">
+            หยุดฟัง
+          </button>
+        </div>
       </div>
 
       <!-- Image Attachment Preview Bar -->

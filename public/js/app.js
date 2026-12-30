@@ -5,6 +5,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const chatForm = document.getElementById('chat-form');
   const userInput = document.getElementById('user-input');
   const btnMic = document.getElementById('btn-mic');
+  const btnMicLangTh = document.getElementById('btn-mic-lang-th');
+  const btnMicLangEn = document.getElementById('btn-mic-lang-en');
   const voiceStatusBar = document.getElementById('voice-status-bar');
   const voiceStatusText = document.getElementById('voice-status-text');
   const btnStopVoiceBar = document.getElementById('btn-stop-voice-bar');
@@ -34,6 +36,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let isListeningVoice = false;
   let voiceBaseText = '';
   let voiceFinalTranscript = '';
+  let micLang = localStorage.getItem('ssru_mic_lang') || ((localStorage.getItem('language') || 'th') === 'en' ? 'en-US' : 'th-TH');
+  let isSwitchingMicLang = false;
   const chatImageInput = document.getElementById('chat-image-input');
   const btnAttachImage = document.getElementById('btn-attach-image');
   const imagePreviewBar = document.getElementById('chat-image-preview-bar');
@@ -2212,14 +2216,77 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function updateMicLangUI() {
+    const isMicEn = micLang.startsWith('en');
+    const isUiEn = (localStorage.getItem('language') || 'th') === 'en';
+
+    const activeCls = 'px-2 py-0.5 rounded-md cursor-pointer transition-colors bg-rose-500 text-white shadow-sm';
+    const inactiveCls = 'px-2 py-0.5 rounded-md cursor-pointer transition-colors text-rose-700 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40';
+    if (btnMicLangTh) btnMicLangTh.className = isMicEn ? inactiveCls : activeCls;
+    if (btnMicLangEn) btnMicLangEn.className = isMicEn ? activeCls : inactiveCls;
+
+    if (btnMic) {
+      const langTag = isMicEn ? 'EN' : 'TH';
+      btnMic.title = isListeningVoice
+        ? (isUiEn ? `Stop listening (${langTag})` : `หยุดฟังเสียง (${langTag})`)
+        : (isUiEn ? `Voice input (${langTag})` : `พูดด้วยเสียง (${langTag})`);
+    }
+
+    if (voiceStatusText && isListeningVoice) {
+      if (isMicEn) {
+        voiceStatusText.textContent = isUiEn
+          ? 'Listening in English (en-US)... Speak now'
+          : 'กำลังฟังเสียงภาษาอังกฤษ (en-US)... พูดภาษาอังกฤษได้เลย';
+      } else {
+        voiceStatusText.textContent = isUiEn
+          ? 'Listening in Thai (th-TH)... Speak now'
+          : 'กำลังฟังเสียงภาษาไทย (th-TH)... พูดภาษาไทยได้เลย';
+      }
+    }
+  }
+
+  function setMicLanguage(nextLang) {
+    micLang = nextLang === 'en-US' ? 'en-US' : 'th-TH';
+    localStorage.setItem('ssru_mic_lang', micLang);
+    updateMicLangUI();
+
+    if (typeof window.showToast === 'function') {
+      window.showToast(
+        micLang === 'en-US'
+          ? 'ไมค์เปลี่ยนเป็นภาษาอังกฤษ (en-US) แล้ว'
+          : 'ไมค์เปลี่ยนเป็นภาษาไทย (th-TH) แล้ว',
+        'fa-language'
+      );
+    }
+
+    if (isListeningVoice && voiceRecognition) {
+      voiceBaseText = userInput ? userInput.value.trim() : '';
+      voiceFinalTranscript = '';
+      isSwitchingMicLang = true;
+      try {
+        voiceRecognition.stop();
+      } catch (err) {
+        isSwitchingMicLang = false;
+      }
+    }
+  }
+
+  function pickBestTranscript(result) {
+    if (!result || result.length === 0) return '';
+    let best = result[0];
+    for (let j = 1; j < result.length; j++) {
+      const cand = result[j];
+      if (cand && (cand.confidence || 0) > (best.confidence || 0)) {
+        best = cand;
+      }
+    }
+    return best && best.transcript ? best.transcript : '';
+  }
+
   function setVoiceListeningUI(listening) {
     isListeningVoice = Boolean(listening);
-    const isEn = (localStorage.getItem('language') || 'th') === 'en';
     if (btnMic) {
       btnMic.classList.toggle('listening', isListeningVoice);
-      btnMic.title = isListeningVoice
-        ? (isEn ? 'Stop listening' : 'หยุดฟังเสียง')
-        : (isEn ? 'Voice input (Microphone)' : 'พูดด้วยเสียง (ไมโครโฟน)');
       const icon = btnMic.querySelector('i');
       if (icon) {
         icon.className = isListeningVoice
@@ -2231,14 +2298,11 @@ document.addEventListener('DOMContentLoaded', () => {
       voiceStatusBar.classList.toggle('hidden', !isListeningVoice);
       voiceStatusBar.classList.toggle('flex', isListeningVoice);
     }
-    if (voiceStatusText && isListeningVoice) {
-      voiceStatusText.textContent = isEn
-        ? 'Listening... Speak now (English) — click mic to stop'
-        : 'กำลังฟังเสียง... พูดได้เลย (ภาษาไทย) — กดปุ่มไมค์อีกครั้งเพื่อหยุด';
-    }
+    updateMicLangUI();
   }
 
   function stopVoiceRecognition() {
+    isSwitchingMicLang = false;
     if (voiceRecognition && isListeningVoice) {
       try {
         voiceRecognition.stop();
@@ -2273,6 +2337,7 @@ document.addEventListener('DOMContentLoaded', () => {
       voiceRecognition = new SpeechRecognition();
       voiceRecognition.continuous = true;
       voiceRecognition.interimResults = true;
+      voiceRecognition.maxAlternatives = 3;
 
       voiceRecognition.onstart = () => {
         setVoiceListeningUI(true);
@@ -2283,15 +2348,18 @@ document.addEventListener('DOMContentLoaded', () => {
         let interim = '';
         let finalSeg = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
-          const transcript = event.results[i][0] ? event.results[i][0].transcript : '';
+          const transcript = pickBestTranscript(event.results[i]);
           if (event.results[i].isFinal) {
-            finalSeg += transcript;
+            finalSeg += ' ' + transcript;
           } else {
-            interim += transcript;
+            interim += ' ' + transcript;
           }
         }
+        finalSeg = finalSeg.replace(/\s+/g, ' ').trim();
+        interim = interim.replace(/\s+/g, ' ').trim();
+
         if (finalSeg) {
-          voiceFinalTranscript = [voiceFinalTranscript, finalSeg.trim()].filter(Boolean).join(' ');
+          voiceFinalTranscript = [voiceFinalTranscript, finalSeg].filter(Boolean).join(' ');
           if (isDeleteAllMessagesCommand(voiceFinalTranscript) || isDeleteAllMessagesCommand(finalSeg)) {
             voiceBaseText = '';
             voiceFinalTranscript = '';
@@ -2301,7 +2369,7 @@ document.addEventListener('DOMContentLoaded', () => {
           }
         }
         if (userInput) {
-          userInput.value = [voiceBaseText, voiceFinalTranscript, interim.trim()].filter(Boolean).join(' ');
+          userInput.value = [voiceBaseText, voiceFinalTranscript, interim].filter(Boolean).join(' ');
           toggleSendButtonState();
         }
       };
@@ -2309,8 +2377,8 @@ document.addEventListener('DOMContentLoaded', () => {
       voiceRecognition.onerror = (event) => {
         const curEn = (localStorage.getItem('language') || 'th') === 'en';
         const code = event && event.error;
+        if (code === 'aborted' || isSwitchingMicLang) return;
         setVoiceListeningUI(false);
-        if (code === 'aborted') return;
 
         let msg = curEn ? 'Voice recognition error' : 'ไม่สามารถรับเสียงพูดได้';
         if (code === 'not-allowed' || code === 'service-not-allowed') {
@@ -2328,6 +2396,15 @@ document.addEventListener('DOMContentLoaded', () => {
       };
 
       voiceRecognition.onend = () => {
+        if (isSwitchingMicLang) {
+          isSwitchingMicLang = false;
+          voiceRecognition.lang = micLang;
+          try {
+            voiceRecognition.start();
+            setVoiceListeningUI(true);
+            return;
+          } catch (err) { }
+        }
         setVoiceListeningUI(false);
         if (userInput) userInput.focus();
       };
@@ -2335,7 +2412,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     voiceBaseText = userInput ? userInput.value.trim() : '';
     voiceFinalTranscript = '';
-    voiceRecognition.lang = isEn ? 'en-US' : 'th-TH';
+    voiceRecognition.lang = micLang;
 
     try {
       voiceRecognition.start();
@@ -2444,6 +2521,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnMic) {
       btnMic.addEventListener('click', toggleVoiceRecognition);
     }
+
+    if (btnMicLangTh) {
+      btnMicLangTh.addEventListener('click', () => setMicLanguage('th-TH'));
+    }
+
+    if (btnMicLangEn) {
+      btnMicLangEn.addEventListener('click', () => setMicLanguage('en-US'));
+    }
+
+    updateMicLangUI();
 
     if (btnStopVoiceBar) {
       btnStopVoiceBar.addEventListener('click', () => {

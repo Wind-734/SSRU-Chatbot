@@ -93,6 +93,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const emailToggle = document.getElementById('email-notif-toggle');
   const emailInput = document.getElementById('email-notif-input');
   const saveEmailBtn = document.getElementById('btn-save-email');
+  const testEmailBtn = document.getElementById('btn-test-email');
 
   function getEmailSettings() {
     try {
@@ -100,10 +101,37 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (e) { return {}; }
   }
 
-  function loadEmailSettings() {
+  function getCurrentUserEmail() {
+    try {
+      const raw = localStorage.getItem('currentUser');
+      if (raw) {
+        const u = JSON.parse(raw);
+        if (u && u.email && /^\S+@\S+\.\S+$/.test(String(u.email).trim())) {
+          return String(u.email).trim();
+        }
+      }
+    } catch (e) { }
+    return '';
+  }
+
+  async function loadEmailSettings() {
     const s = getEmailSettings();
     if (emailToggle) emailToggle.checked = !!s.enabled;
-    if (emailInput) emailInput.value = s.email || '';
+    if (emailInput) emailInput.value = s.email || getCurrentUserEmail();
+
+    try {
+      const res = await fetch('/api/notifications/email-settings/' + encodeURIComponent(getUserKey()));
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.ok && data.email) {
+        if (emailToggle) emailToggle.checked = !!data.enabled;
+        if (emailInput) emailInput.value = data.email;
+        localStorage.setItem('ssru_email_notif_' + getUserKey(), JSON.stringify({
+          email: data.email,
+          enabled: !!data.enabled
+        }));
+      }
+    } catch (e) { }
   }
 
   async function postJSON(url, body, method = 'POST') {
@@ -112,28 +140,77 @@ document.addEventListener('DOMContentLoaded', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (!res.ok) {
+      let msg = 'HTTP ' + res.status;
+      try {
+        const errData = await res.json();
+        if (errData && errData.error) msg = errData.error;
+      } catch (e) { }
+      throw new Error(msg);
+    }
     return res.json();
   }
 
-  async function saveEmailSettings() {
+  async function saveEmailSettings(options = {}) {
+    const { quietWhenInvalid = false } = options;
     const isEn = getLang() === 'en';
-    const email = emailInput.value.trim();
+    const email = emailInput ? emailInput.value.trim() : '';
     if (!/^\S+@\S+\.\S+$/.test(email)) {
-      notifyToast(isEn ? 'Invalid email' : 'รูปแบบอีเมลไม่ถูกต้อง', 'fa-circle-exclamation');
+      if (!quietWhenInvalid) {
+        notifyToast(isEn ? 'Invalid email' : 'รูปแบบอีเมลไม่ถูกต้อง', 'fa-circle-exclamation');
+      }
       return;
     }
-    const enabled = emailToggle.checked;
+    const enabled = emailToggle ? emailToggle.checked : false;
     try {
       await postJSON('/api/notifications/email-settings',
         { userKey: getUserKey(), email, enabled }, 'PUT');
       localStorage.setItem('ssru_email_notif_' + getUserKey(), JSON.stringify({ email, enabled }));
-      notifyToast(isEn ? 'Email settings saved' : 'บันทึกการตั้งค่าอีเมลแล้ว', 'fa-circle-check');
-      // ส่งเตือนที่ตั้งไว้ก่อนหน้านี้ขึ้นเซิร์ฟเวอร์ด้วย
+      notifyToast(
+        isEn
+          ? (enabled ? 'Email notifications enabled' : 'Email settings saved')
+          : (enabled ? 'เปิดรับการแจ้งเตือนทุกอย่างทางอีเมลแล้ว' : 'บันทึกการตั้งค่าอีเมลแล้ว'),
+        'fa-circle-check'
+      );
       if (enabled) getReminders().filter(r => !r.triggered).forEach(syncReminderToServer);
     } catch (e) {
       notifyToast(isEn ? 'Could not save email settings' : 'บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง', 'fa-triangle-exclamation');
     }
+  }
+
+  async function sendTestEmail() {
+    const isEn = getLang() === 'en';
+    const email = emailInput ? emailInput.value.trim() : '';
+    if (!/^\S+@\S+\.\S+$/.test(email)) {
+      notifyToast(isEn ? 'Please enter a valid email first' : 'กรุณากรอกอีเมลให้ถูกต้องก่อนทดสอบ', 'fa-circle-exclamation');
+      return;
+    }
+    if (testEmailBtn) testEmailBtn.disabled = true;
+    try {
+      await postJSON('/api/notifications/email-test', { userKey: getUserKey(), email });
+      notifyToast(
+        isEn ? `Test email sent to ${email}` : `ส่งอีเมลทดสอบไปที่ ${email} แล้ว`,
+        'fa-envelope-circle-check'
+      );
+    } catch (e) {
+      notifyToast(
+        (isEn ? 'Failed to send test email: ' : 'ส่งอีเมลทดสอบไม่สำเร็จ: ') + e.message,
+        'fa-triangle-exclamation'
+      );
+    } finally {
+      if (testEmailBtn) testEmailBtn.disabled = false;
+    }
+  }
+
+  function sendEmailNotification(title, message, sourceUrl = 'https://reg.ssru.ac.th') {
+    const s = getEmailSettings();
+    if (!s.enabled || !s.email) return;
+    postJSON('/api/notifications/send-email', {
+      userKey: getUserKey(),
+      title,
+      message,
+      sourceUrl
+    }).catch(() => { });
   }
 
   function syncReminderToServer(r) {
@@ -148,7 +225,9 @@ document.addEventListener('DOMContentLoaded', () => {
       { method: 'DELETE' }).catch(() => { });
   }
 
-  if (saveEmailBtn) saveEmailBtn.addEventListener('click', saveEmailSettings);
+  if (saveEmailBtn) saveEmailBtn.addEventListener('click', () => saveEmailSettings());
+  if (testEmailBtn) testEmailBtn.addEventListener('click', sendTestEmail);
+  if (emailToggle) emailToggle.addEventListener('change', () => saveEmailSettings({ quietWhenInvalid: true }));
   loadEmailSettings();
 
 
@@ -398,7 +477,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const { refresh = false, simulateOpen = false } = options;
     const params = new URLSearchParams();
     if (refresh) params.set('refresh', '1');
-    if (simulateOpen) params.set('simulate', 'open');
+    if (simulateOpen) {
+      params.set('simulate', 'open');
+      params.set('userKey', getUserKey());
+    }
 
     try {
       const res = await fetch('/api/notifications/registration?' + params.toString());
@@ -425,6 +507,9 @@ document.addEventListener('DOMContentLoaded', () => {
         showRegistrationBanner(title, msg, simItem.prompt, simItem.promptEn);
         notifyToast(title, 'fa-bullhorn');
         sendBrowserNotification(title, msg);
+        if (simItem.isSimulated) {
+          sendEmailNotification(title, msg, simItem.sourceUrl);
+        }
       } else {
         notifyToast(
           isEn ? 'Notifications are muted (enable in Settings or pill above)' : 'การแจ้งเตือนปิดอยู่ (กดเปิดได้ที่ปุ่มมุมขวาบนหรือหน้าตั้งค่า)',
@@ -531,6 +616,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (perm === 'granted') {
         notifyToast(isEn ? 'Browser notifications enabled' : 'เปิดแจ้งเตือนบนเบราว์เซอร์เรียบร้อยแล้ว', 'fa-circle-check');
         sendBrowserNotification('SSRU Chatbot', isEn ? 'Registration notifications are active!' : 'เปิดรับการแจ้งเตือนลงทะเบียนเรียนสำเร็จแล้ว');
+        sendEmailNotification(
+          isEn ? 'Browser Notifications Enabled' : 'เปิดแจ้งเตือนบนเบราว์เซอร์แล้ว',
+          isEn ? 'Registration notifications are active!' : 'เปิดรับการแจ้งเตือนลงทะเบียนเรียนสำเร็จแล้ว'
+        );
       } else {
         notifyToast(isEn ? 'Browser notification permission denied' : 'ไม่ได้รับอนุญาตแจ้งเตือนบนเบราว์เซอร์ (ใช้แจ้งเตือนในเว็บแทน)', 'fa-triangle-exclamation');
       }
