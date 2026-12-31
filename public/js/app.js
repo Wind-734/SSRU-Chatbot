@@ -1433,6 +1433,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let botReply = '';
     let replySource = '';
     let replyModel = '';
+    let apiErrorDetail = '';
     try {
       const apiUrl = (window.location.origin && window.location.origin.startsWith('http'))
         ? '/api/chat'
@@ -1484,11 +1485,19 @@ document.addEventListener('DOMContentLoaded', () => {
           : data.reply;
         replySource = data.source || '';
         replyModel = data.model || '';
+      } else {
+        let errText = '';
+        try {
+          const errJson = await res.json();
+          errText = errJson && (errJson.error || errJson.message) ? String(errJson.error || errJson.message) : '';
+        } catch (e) { }
+        apiErrorDetail = `HTTP ${res.status}${errText ? `: ${errText}` : ''}`;
       }
     } catch (apiErr) {
       if ((apiErr && apiErr.name === 'AbortError') || myToken !== activeGenerationToken) {
         return;
       }
+      apiErrorDetail = (apiErr && apiErr.message) ? String(apiErr.message) : 'Network error';
       // API call failed, fallback to local match
     }
 
@@ -1497,8 +1506,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!botReply) {
       botReply = attachedImage
         ? (currentLang === 'en'
-          ? '🖼️ Unable to reach the server to analyze this image right now. Please make sure the SSRU Chatbot server is running.'
-          : '🖼️ ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่ออ่านภาพได้ในขณะนี้ กรุณาตรวจสอบว่าเปิดเซิร์ฟเวอร์แล้วค่ะ')
+          ? `🖼️ Unable to reach the server to analyze this image right now.${apiErrorDetail ? ` (${apiErrorDetail})` : ''}`
+          : `🖼️ ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่ออ่านภาพได้ในขณะนี้${apiErrorDetail ? ` (${apiErrorDetail})` : ''}`)
         : generateResponse(userMsg);
     }
 
